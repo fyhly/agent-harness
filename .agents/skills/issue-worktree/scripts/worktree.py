@@ -1,0 +1,637 @@
+#!/usr/bin/env python3
+"""安全管理固定布局中的 Issue 级 Git worktree。"""
+
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from typing import Dict, List, Optional, Tuple
+
+
+WORK_ITEM_RE = re.compile(r"^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$")
+ISSUE_RE = re.compile(r"^ISSUE-[0-9]{3,}$")
+SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+BRANCH_TYPES = {
+    "REQ": "feature",
+    "BUG": "fix",
+    "INC": "hotfix",
+    "DEBT": "refactor",
+    "MAINT": "chore",
+}
+
+
+class ContractError(Exception):
+    def __init__(
+        self,
+        status: str,
+        location: str,
+        cause: str,
+        fix: str,
+        proofs: Optional[List[Dict[str, str]]] = None,
+    ) -> None:
+        super().__init__(cause)
+        self.status = status
+        self.location = location
+        self.cause = cause
+        self.fix = fix
+        self.proofs = proofs or []
+
+
+class JsonParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise ContractError("BLOCKED", "input", message, "按 SKILL.md 提供完整且有效的参数")
+
+
+def now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def evidence(kind: str, source: str, reference: str, summary: str) -> Dict[str, str]:
+    return {
+        "type": kind,
+        "source": source,
+        "timestamp": now(),
+        "reference": reference,
+        "summary": summary,
+    }
+
+
+def result(
+    status: str,
+    summary: str,
+    changed_targets: Optional[List[str]] = None,
+    proofs: Optional[List[Dict[str, str]]] = None,
+    error: Optional[Dict[str, str]] = None,
+    next_action: Optional[str] = None,
+    details: Optional[Dict[str, object]] = None,
+) -> Dict[str, object]:
+    return {
+        "status": status,
+        "summary": summary,
+        "changed_targets": changed_targets or [],
+        "evidence": proofs or [],
+        "error": error,
+        "next_action": next_action,
+        "details": details or {},
+    }
+
+
+def fail(exc: ContractError, proofs: Optional[List[Dict[str, str]]] = None) -> Dict[str, object]:
+    return result(
+        exc.status,
+        exc.cause,
+        proofs=exc.proofs or proofs,
+        error={"location": exc.location, "cause": exc.cause, "fix": exc.fix},
+        next_action=exc.fix,
+    )
+
+
+def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+
+
+def command_reference(proc: subprocess.CompletedProcess) -> str:
+    output = (proc.stdout + proc.stderr).strip().replace("\n", " | ")
+    return "exit={}; output={}".format(proc.returncode, output[:1000] or "<empty>")
+
+
+def inside(root: Path, candidate: Path) -> bool:
+    try:
+        return os.path.commonpath([str(root), str(candidate)]) == str(root)
+    except ValueError:
+        return False
+
+
+def validate_identifier(value: str, pattern: re.Pattern, name: str) -> None:
+    if Path(value).is_absolute() or ".." in Path(value).parts or not pattern.fullmatch(value):
+        raise ContractError(
+            "BLOCKED",
+            name,
+            "{} 不符合固定格式或试图覆盖路径：{}".format(name, value),
+            "提供符合 SKILL.md 正则约束的 {}".format(name),
+        )
+
+
+def safe_path(root: Path, candidate: Path, location: str) -> Path:
+    resolved = candidate.resolve(strict=False)
+    if not inside(root, resolved):
+        raise ContractError(
+            "BLOCKED",
+            location,
+            "路径解析后越过 Workspace 边界：{}".format(candidate),
+            "移除越界符号链接并使用固定 Workspace 布局",
+        )
+    return resolved
+
+
+def reject_symlink(path: Path, location: str) -> None:
+    if path.is_symlink():
+        raise ContractError(
+            "BLOCKED",
+            location,
+            "固定路径不得是符号链接：{}".format(path),
+            "移除符号链接并创建边界内的真实目录",
+        )
+
+
+def git_path(cwd: Path, raw: str) -> Path:
+    path = Path(raw.strip())
+    return (path if path.is_absolute() else cwd / path).resolve()
+
+
+def require_git() -> None:
+    if shutil.which("git") is None:
+        raise ContractError(
+            "NOT_CONFIGURED",
+            "runtime.git",
+            "Git CLI 未配置",
+            "安装 Git 并确保 git 可从 PATH 调用",
+            [evidence("环境", "PATH lookup", "git=not-found", "Git CLI 配置检查未找到可执行文件")],
+        )
+
+
+def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str]:
+    if sys.version_info < (3, 9):
+        raise ContractError(
+            "NOT_CONFIGURED",
+            "runtime.python",
+            "需要 Python 3.9 或更高版本",
+            "使用 Python 3.9+ 运行本脚本",
+        )
+    require_git()
+    validate_identifier(args.work_item, WORK_ITEM_RE, "work_item")
+    validate_identifier(args.issue, ISSUE_RE, "issue")
+    validate_identifier(args.service, SERVICE_RE, "service")
+
+    raw_root = Path(args.workspace_root)
+    if ".." in raw_root.parts:
+        raise ContractError(
+            "BLOCKED",
+            "workspace_root",
+            "workspace_root 不得包含 .. 路径段",
+            "传入规范化后的 Workspace 根路径",
+        )
+    root = raw_root.resolve()
+    if not root.is_dir():
+        raise ContractError(
+            "BLOCKED",
+            "workspace_root",
+            "Workspace 根目录不存在：{}".format(root),
+            "传入现存 Workspace 根目录",
+        )
+
+    repos = root / "repos"
+    worktrees = root / "worktrees"
+    reject_symlink(repos, "repos")
+    reject_symlink(worktrees, "worktrees")
+    if not repos.is_dir() or not worktrees.is_dir():
+        raise ContractError(
+            "BLOCKED",
+            "workspace.layout",
+            "Workspace 必须包含真实的 repos/ 与 worktrees/ 目录",
+            "按架构基线创建 repos/ 与 worktrees/ 目录",
+        )
+
+    item_dir = worktrees / args.work_item
+    target = item_dir / "{}-{}".format(args.issue, args.service)
+    repo = repos / args.service
+    for path, location in ((item_dir, "work_item_path"), (target, "worktree_path"), (repo, "repo_path")):
+        safe_path(root, path, location)
+        reject_symlink(path, location)
+    if item_dir.exists() and not item_dir.is_dir():
+        raise ContractError(
+            "BLOCKED",
+            "work_item_path",
+            "Work Item 固定路径被非目录对象占用：{}".format(item_dir),
+            "移除路径碰撞后重试",
+        )
+    if target.exists() and not target.is_dir():
+        raise ContractError(
+            "BLOCKED",
+            "worktree_path",
+            "Worktree 固定路径被非目录对象占用：{}".format(target),
+            "移除路径碰撞后重试",
+        )
+
+    branch = "{}/{}-{}-{}".format(
+        BRANCH_TYPES[args.work_item.split("-", 1)[0]],
+        args.work_item,
+        args.issue,
+        args.service,
+    )
+    return root, repo, target, branch
+
+
+def validate_repo(repo: Path) -> List[Dict[str, str]]:
+    if not repo.is_dir() or not (repo / ".git").is_dir() or (repo / ".git").is_symlink():
+        raise ContractError(
+            "BLOCKED",
+            str(repo),
+            "Repo 不存在或不是具有独立 .git/ 目录的 Git 基准 Worktree",
+            "在 repos/<service>/ 放置独立、非 Submodule、非 linked worktree 的 Git Repo",
+        )
+    top = run_git(repo, "rev-parse", "--show-toplevel")
+    if top.returncode or Path(top.stdout.strip()).resolve() != repo.resolve():
+        raise ContractError(
+            "BLOCKED",
+            str(repo),
+            "Repo 的 Git 顶层与固定路径不一致",
+            "修复 repos/<service>/ 的独立 Git Repo 布局",
+        )
+    status = run_git(repo, "status", "--porcelain", "--untracked-files=all")
+    proof = evidence(
+        "命令输出",
+        "git -C {} status --porcelain --untracked-files=all".format(repo),
+        command_reference(status),
+        "Git 基准 Worktree 状态检查",
+    )
+    if status.returncode:
+        raise ContractError("BLOCKED", str(repo), "无法读取 Repo 状态", "修复 Repo 后重试", [proof])
+    if status.stdout.strip():
+        raise ContractError(
+            "BLOCKED",
+            str(repo),
+            "Repo 基准 Worktree 为 dirty",
+            "先在 Repo 中提交、暂存到安全位置或撤销现有改动",
+            [proof],
+        )
+    return [proof]
+
+
+def read_worktree_records(repo: Path) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
+    proc = run_git(repo, "worktree", "list", "--porcelain")
+    proof = evidence(
+        "命令输出",
+        "git -C {} worktree list --porcelain".format(repo),
+        command_reference(proc),
+        "Git Worktree 登记清单检查",
+    )
+    if proc.returncode:
+        raise ContractError(
+            "FAIL",
+            str(repo),
+            "无法读取 Git Worktree 清单",
+            "修复 Git 元数据后重试",
+            [proof],
+        )
+    records = []
+    current: Dict[str, str] = {}
+    for line in proc.stdout.splitlines() + [""]:
+        if not line:
+            if current:
+                records.append(current)
+                current = {}
+            continue
+        key, _, value = line.partition(" ")
+        current[key] = value
+    return records, proof
+
+
+def find_target_record(records: List[Dict[str, str]], target: Path) -> Optional[Dict[str, str]]:
+    for record in records:
+        if "worktree" in record and Path(record["worktree"]).resolve() == target.resolve(strict=False):
+            return record
+    return None
+def inspect_target(repo: Path, target: Path, branch: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
+    if not target.is_dir():
+        raise ContractError("BLOCKED", str(target), "目标 Worktree 不存在", "先执行 create")
+    reject_symlink(target, "worktree_path")
+    top = run_git(target, "rev-parse", "--show-toplevel")
+    common = run_git(target, "rev-parse", "--git-common-dir")
+    current_branch = run_git(target, "symbolic-ref", "--quiet", "--short", "HEAD")
+    head = run_git(target, "rev-parse", "HEAD")
+    records, registration_proof = read_worktree_records(repo)
+    association_proofs = [
+        evidence(
+            "命令输出",
+            "git -C {} rev-parse --show-toplevel".format(target),
+            command_reference(top),
+            "Worktree 顶层路径关联检查",
+        ),
+        evidence(
+            "命令输出",
+            "git -C {} rev-parse --git-common-dir".format(target),
+            command_reference(common),
+            "Worktree 与独立 Repo 的 common-dir 关联检查",
+        ),
+        evidence(
+            "命令输出",
+            "git -C {} symbolic-ref --quiet --short HEAD".format(target),
+            command_reference(current_branch),
+            "Worktree Branch 映射检查",
+        ),
+        registration_proof,
+    ]
+    if top.returncode or Path(top.stdout.strip()).resolve() != target.resolve():
+        raise ContractError(
+            "BLOCKED",
+            str(target),
+            "目标不是固定路径对应的 Git Worktree",
+            "移除路径碰撞后重新 create",
+            association_proofs,
+        )
+    if common.returncode or git_path(target, common.stdout) != (repo / ".git").resolve():
+        raise ContractError(
+            "BLOCKED",
+            str(target),
+            "目标 Worktree 不属于指定 Repo",
+            "使用匹配的 service 重新执行",
+            association_proofs,
+        )
+    if current_branch.returncode or current_branch.stdout.strip() != branch:
+        raise ContractError(
+            "BLOCKED",
+            str(target),
+            "Worktree Branch 与确定性映射不一致",
+            "恢复 Branch {} 或在正确参数下重新创建".format(branch),
+            association_proofs,
+        )
+    if head.returncode or not re.fullmatch(r"[0-9a-fA-F]{40,64}", head.stdout.strip()):
+        raise ContractError(
+            "BLOCKED",
+            str(target),
+            "无法读取 Worktree HEAD",
+            "修复 Git 引用后重试",
+            association_proofs,
+        )
+    record = find_target_record(records, target)
+    if record is None or record.get("branch") != "refs/heads/{}".format(branch):
+        raise ContractError(
+            "BLOCKED",
+            str(target),
+            "Git Worktree 注册记录不一致",
+            "修复 Git worktree 元数据后重试",
+            association_proofs,
+        )
+    status = run_git(target, "status", "--porcelain", "--untracked-files=all")
+    if status.returncode:
+        raise ContractError("FAIL", str(target), "无法读取 Worktree 状态", "修复 Worktree 后重试")
+    dirty = bool(status.stdout.strip())
+    proofs = association_proofs + [
+        evidence(
+            "命令输出",
+            "git -C {} rev-parse HEAD".format(target),
+            command_reference(head),
+            "Worktree HEAD 已读取并验证",
+        ),
+        evidence(
+            "命令输出",
+            "git -C {} status --porcelain --untracked-files=all".format(target),
+            command_reference(status),
+            "Worktree 已验证，状态为 {}".format("dirty" if dirty else "clean"),
+        ),
+    ]
+    return {
+        "repo": str(repo),
+        "worktree": str(target),
+        "branch": branch,
+        "head": head.stdout.strip(),
+        "clean": not dirty,
+    }, proofs
+
+
+def create(repo: Path, target: Path, branch: str) -> Dict[str, object]:
+    proofs = validate_repo(repo)
+    if target.exists():
+        try:
+            details, target_proofs = inspect_target(repo, target, branch)
+        except ContractError as exc:
+            exc.proofs = proofs + exc.proofs
+            raise
+        return result(
+            "PASS",
+            "Issue Worktree 已存在且映射一致",
+            proofs=proofs + target_proofs,
+            next_action="在该 Worktree 中按已批准 Plan 开发并测试",
+            details=details,
+        )
+
+    expected_ref = "refs/heads/{}".format(branch)
+    records, registration_proof = read_worktree_records(repo)
+    proofs.append(registration_proof)
+    for record in records:
+        if record.get("branch") == expected_ref:
+            raise ContractError(
+                "BLOCKED",
+                branch,
+                "目标 Branch 已被其他 Worktree 使用：{}".format(record.get("worktree", "unknown")),
+                "检查并安全清理冲突 Worktree 后重试",
+                proofs,
+            )
+
+    branch_check = run_git(repo, "show-ref", "--verify", "--quiet", expected_ref)
+    branch_exists = branch_check.returncode == 0
+    if branch_check.returncode not in (0, 1):
+        raise ContractError("FAIL", branch, "无法检查目标 Branch", "修复 Git Repo 后重试")
+
+    item_dir = target.parent
+    item_dir.mkdir(exist_ok=True)
+    args = ("worktree", "add", str(target), branch) if branch_exists else (
+        "worktree",
+        "add",
+        "-b",
+        branch,
+        str(target),
+        "HEAD",
+    )
+    proc = run_git(repo, *args)
+    proofs.append(
+        evidence(
+            "命令输出",
+            "git -C {} {}".format(repo, " ".join(args)),
+            command_reference(proc),
+            "Git Worktree 创建动作",
+        )
+    )
+    if proc.returncode:
+        if not target.exists():
+            try:
+                item_dir.rmdir()
+            except OSError:
+                pass
+        raise ContractError(
+            "FAIL",
+            str(target),
+            "Git Worktree 创建失败",
+            "根据命令 Evidence 修复冲突后重试",
+            proofs,
+        )
+
+    details, target_proofs = inspect_target(repo, target, branch)
+    changed = [str(target)]
+    if not branch_exists:
+        changed.append(expected_ref)
+    return result(
+        "PASS",
+        "已创建并验证 Issue Worktree",
+        changed_targets=changed,
+        proofs=proofs + target_proofs,
+        next_action="在该 Worktree 中按已批准 Plan 开发并测试",
+        details=details,
+    )
+
+
+def inspect(repo: Path, target: Path, branch: str) -> Dict[str, object]:
+    proofs = validate_repo(repo)
+    try:
+        details, target_proofs = inspect_target(repo, target, branch)
+    except ContractError as exc:
+        exc.proofs = proofs + exc.proofs
+        raise
+    return result(
+        "PASS",
+        "Issue Worktree 映射与状态已验证：{}".format(json.dumps(details, ensure_ascii=False, sort_keys=True)),
+        proofs=proofs + target_proofs,
+        next_action=None if details["clean"] else "先处理 Worktree 中未提交的改动",
+        details=details,
+    )
+
+
+def cleanup(repo: Path, target: Path, branch: str) -> Dict[str, object]:
+    proofs = validate_repo(repo)
+    records, registration_proof = read_worktree_records(repo)
+    proofs.append(registration_proof)
+    record = find_target_record(records, target)
+    if not target.exists():
+        if record is not None:
+            raise ContractError(
+                "BLOCKED",
+                str(target),
+                "Worktree 路径缺失但 Git 注册记录仍存在",
+                "人工核对该精确记录后使用非强制 Git 命令恢复或清理",
+                proofs,
+            )
+        expected_ref = "refs/heads/{}".format(branch)
+        conflicting = next((item for item in records if item.get("branch") == expected_ref), None)
+        if conflicting is not None:
+            raise ContractError(
+                "BLOCKED",
+                branch,
+                "目标路径缺失，但确定性 Branch 已登记在其他 Worktree：{}".format(
+                    conflicting.get("worktree", "unknown")
+                ),
+                "核对并安全清理该 Branch 对应的精确 Worktree 后重试",
+                proofs,
+            )
+        proofs.append(evidence("文件", str(target), "absent", "目标已不存在，cleanup 幂等完成"))
+        return result("PASS", "Issue Worktree 已不存在，无需修改", proofs=proofs)
+
+    try:
+        details, target_proofs = inspect_target(repo, target, branch)
+    except ContractError as exc:
+        exc.proofs = proofs + exc.proofs
+        raise
+    proofs.extend(target_proofs)
+    if not details["clean"]:
+        raise ContractError(
+            "BLOCKED",
+            str(target),
+            "拒绝清理 dirty Worktree",
+            "先提交或以可恢复方式保存改动，再重试 cleanup",
+            proofs,
+        )
+
+    proc = run_git(repo, "worktree", "remove", str(target))
+    proofs.append(
+        evidence(
+            "命令输出",
+            "git -C {} worktree remove {}".format(repo, target),
+            command_reference(proc),
+            "非强制 Worktree 清理动作",
+        )
+    )
+    if proc.returncode:
+        raise ContractError(
+            "FAIL",
+            str(target),
+            "Git Worktree 清理失败",
+            "根据命令 Evidence 修复后重试",
+            proofs,
+        )
+    post_records, post_registration_proof = read_worktree_records(repo)
+    proofs.append(post_registration_proof)
+    if target.exists() or find_target_record(post_records, target) is not None:
+        raise ContractError(
+            "FAIL",
+            str(target),
+            "清理后目标或注册记录仍存在",
+            "人工核对精确 Worktree 状态",
+            proofs,
+        )
+    branch_check = run_git(repo, "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch))
+    if branch_check.returncode != 0:
+        raise ContractError(
+            "FAIL",
+            branch,
+            "cleanup 后 Branch 意外缺失",
+            "从 Git 恢复 Branch 并检查 Repo",
+            proofs,
+        )
+    proofs.append(
+        evidence(
+            "命令输出",
+            "git -C {} show-ref --verify --quiet refs/heads/{}".format(repo, branch),
+            command_reference(branch_check),
+            "cleanup 后 Branch 已保留",
+        )
+    )
+    proofs.append(
+        evidence(
+            "文件",
+            str(target),
+            "path=absent; worktree-registration=absent",
+            "清理后目标路径和精确 Git Worktree 登记均不存在",
+        )
+    )
+    return result(
+        "PASS",
+        "已安全移除 clean Issue Worktree，并保留 Branch",
+        changed_targets=[str(target)],
+        proofs=proofs,
+        details={"repo": str(repo), "worktree": str(target), "branch": branch, "removed": True},
+    )
+
+
+def parse_args(argv: List[str]) -> argparse.Namespace:
+    parser = JsonParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("action", choices=("create", "inspect", "cleanup"))
+    parser.add_argument("--workspace-root", required=True)
+    parser.add_argument("--work-item", required=True)
+    parser.add_argument("--issue", required=True)
+    parser.add_argument("--service", required=True)
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    proofs: List[Dict[str, str]] = []
+    try:
+        args = parse_args(argv if argv is not None else sys.argv[1:])
+        _, repo, target, branch = resolve_inputs(args)
+        action = {"create": create, "inspect": inspect, "cleanup": cleanup}[args.action]
+        output = action(repo, target, branch)
+    except ContractError as exc:
+        output = fail(exc, proofs)
+    except Exception as exc:  # 保持契约输出；未知异常不伪装为成功。
+        output = result(
+            "FAIL",
+            "未处理的本地执行错误",
+            error={"location": "runtime", "cause": str(exc), "fix": "保留输出并进入 Troubleshooting"},
+            next_action="保留输出并进入 Troubleshooting",
+        )
+    print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+    return 0 if output["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

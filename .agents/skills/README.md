@@ -1,8 +1,14 @@
 # 技能（Skills）
 
-Skill 定义一个具体动作如何执行。本 Phase 只定义 [Skill Contract](skill-contract.md)，不创建真实 Skill、脚本或外部集成。
+Skill 定义一个具体动作如何执行。所有 Skill 均遵循 [Skill Contract](skill-contract.md)。
 
-未来每个具体 Skill 使用独立目录：
+## 当前技能
+
+| Skill | 能力 | Provider |
+| --- | --- | --- |
+| [Issue Worktree](issue-worktree/SKILL.md) | 创建、检查和安全清理 Issue 级 Git Worktree | 本地 `git-cli`，必需 |
+
+每个具体 Skill 使用独立目录：
 
 ```text
 .agents/skills/<skill-name>/
