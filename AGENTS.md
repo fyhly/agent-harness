@@ -38,27 +38,28 @@ docs/architecture/agent-engineering-workspace.md
 当前为：
 
 ```text
-Phase 5 — Git Delivery
+Phase 6 — Environment Promotion
 ```
 
 只允许维护：
 
-- `.agents/skills/README.md`、`.agents/skills/git-delivery/` 的 Commit、检查和安全 Push 能力；
-- `.agents/skills/github-delivery/` 的 GitHub preflight、Draft PR、required CI、Review 与
-  `READY_TO_MERGE` 门禁；
-- Review、Delivery Safety、Definition of Done、Provider Status 与 Issue 交付证据接线；
-- `.agents` 与 Workflow 总入口，以及 Intake、Promotion、Release、Environment Gate 的当前阶段边界；
-- `README.md`、`AGENTS.md` 与架构文档的阶段一致性同步。
+- Build Once、不可变 Artifact 摘要与 `Local → Daily → Staging → Production` 逐级门禁协议；
+- Promotion、Release、Environment Gate、Provider Status、Release Template 与 `docs/system/environments.yaml`
+  的 Production 人工批准、发布后验证、回滚和当前 Provider 事实接线；
+- 测试和 Runbook 入口的当前阶段边界；
+- `.agents`、Workflow、`README.md`、`AGENTS.md`、架构、Work Item 与知识入口的阶段一致性同步。
 
-不得提前：
+不得：
 
-- 在 `gh`、认证、Repository、Head、Base 或 SHA 未验证时创建 PR 或声称 GitHub 已配置；
-- 将本地 bare Remote Push 当作 GitHub、PR、CI 或 Review 成功证据；
-- Force Push、覆盖远程历史、自动合并、未授权 Merge 或删除 Branch；
-- 将 pending、unknown、空结果、非 required 检查或旧 SHA 的结果标记为 CI `PASS`；
-- 以实现者自审、旧 SHA 批准或未解决的 `CHANGES_REQUESTED` 代替当前变更的独立 Review；
-- 接入 Artifact、环境、部署、Observability 或 Production Provider；
-- 把未知事实或未配置能力标记为 PASS。
+- 仅凭本机存在 CLI 或部分认证子能力，就声称 Artifact、Build、Deployment、Environment Testing、
+  Observability 或 Database Read-only Provider 已配置；
+- 在缺少真实服务、应用/流水线/环境端点、Artifact Digest、日志/指标/链路追踪的可观测范围或
+  数据库只读目标时创建虚假适配器、执行环境推进或把 Gate 标记为 `PASS`；
+- 为不同环境重新构建、跳过 Daily/Staging、复用历史 Production Approval，或把部署成功等同于
+  发布成功；
+- 执行 Production 部署，或未经人工明确决定执行 Merge、Force Push、回滚等高影响动作；
+- 弱化 Phase 5 的 GitHub `NOT_CONFIGURED` / 交付 `BLOCKED` 事实，或把本地协议就绪写成真实
+  发布成功。
 
 ## 禁止目录
 

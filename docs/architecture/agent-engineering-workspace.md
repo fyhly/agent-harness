@@ -151,10 +151,43 @@ Evidence 失效。
 required CI 全部 `PASS`，独立 Review `APPROVED` 且没有未解决阻塞项。该状态不等于 Merge 授权，
 Agent 不执行 Merge 或自动合并；最终重要 Merge Approval 保留给人工。
 
-## 9. 当前边界
+## 9. Environment Promotion 与 Release
 
-当前实现 Phase 5：Git Delivery 与交付门禁。
+Phase 6 在人工 Merge 决定和已验证的默认分支 Commit 之后定义固定发布链：
+
+```text
+人工 Merge 与已验证默认分支 Commit
+→ Build Once
+→ 不可变 Artifact Digest
+→ Daily Gate
+→ Staging Gate
+→ 本次 Production 人工批准
+→ Production Gate
+→ Health + Smoke + Technical Metrics + Error Rate + Business Result + Stability Window
+→ RELEASED | ROLLED_BACK | FAIL | BLOCKED
+```
+
+Daily、Staging 和 Production 必须使用同一 Artifact Digest；任何重建都开始新的推进链。环境只能逐级
+推进，Production Approval 不能由历史批准、默认配置或 Agent 推断代替。Deploy 成功只是一项动作证据，
+不能代替发布后验证；触发回滚条件时必须停止推进，执行获准回滚并验证恢复，Release 仍不得标为成功。
+
+[Promotion Workflow](../../.agents/workflows/promotion.md)、
+[Release Workflow](../../.agents/workflows/release.md) 和
+[Environment Gates](../../.agents/policies/environment-gates.md) 当前只提供本地可验证的协议契约。
+Provider 适配器只在真实服务和平台信息齐备，并能验证端点、身份、目标、动作与 Evidence 后按具体 Provider
+接入；不提前创建通用、占位或模拟适配器。CLI 存在或部分认证可用都不足以证明能力已配置。
+
+## 10. 当前边界
+
+当前实现 Phase 6：Environment Promotion 与 Release 协议。
 
 当前机器未找到 `gh`，认证也无法验证，因此 GitHub Provider 是 `NOT_CONFIGURED`，PR、required CI、Review 和
 `READY_TO_MERGE` 链保持 `BLOCKED`。Phase 4 的 disposable 本地 bare Remote 只验收本地 Git Push，
-不能作为 GitHub 成功证据。本阶段不接入 Artifact、环境、部署或 Production；这些属于 Phase 6。
+不能作为 GitHub 成功证据；没有人工 Merge 和已验证默认分支 Commit，也不能进入 Build Once。
+
+本机虽可能存在部分相关 CLI 或认证子能力，但仓库没有真实服务、应用/流水线/环境端点、Artifact Digest、
+日志/指标/链路追踪的可观测范围或数据库只读目标。Artifact、Build、Deployment、Environment Testing、
+Observability 与 Database Read-only Provider 因此均为 `NOT_CONFIGURED`，Daily、Staging、Production Gate
+均为 `BLOCKED`。
+“Phase 6 本地协议就绪”不表示任何真实 Build、部署、Production 验证或 Release 成功；当前未执行
+Production，也没有虚构 `PASS`。

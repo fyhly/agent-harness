@@ -5,11 +5,11 @@ evidence:
     reference: .agents/policies/environment-gates.md
     locator: 目的
     claim: 环境名称与推进顺序为 Local、Daily、Staging、Production。
-  - id: phase-3-provider-boundary
+  - id: phase-6-provider-baseline
     source_type: DOCUMENT
-    reference: AGENTS.md
-    locator: 当前阶段
-    claim: Phase 3 未接入环境 Provider 或 endpoint。
+    reference: .agents/policies/provider-status.md
+    locator: Phase 6 环境 Provider 基线
+    claim: 当前未验证面向本 Workspace 精确服务与环境目标的 Provider、endpoint、目标身份与平台动作 Evidence。
 environments:
   - id: local
     name: Local
@@ -18,7 +18,7 @@ environments:
     endpoint: null
     evidence_refs:
       - confirmed-environment-order
-      - phase-3-provider-boundary
+      - phase-6-provider-baseline
   - id: daily
     name: Daily
     provider_status: NOT_CONFIGURED
@@ -26,7 +26,7 @@ environments:
     endpoint: null
     evidence_refs:
       - confirmed-environment-order
-      - phase-3-provider-boundary
+      - phase-6-provider-baseline
   - id: staging
     name: Staging
     provider_status: NOT_CONFIGURED
@@ -34,7 +34,7 @@ environments:
     endpoint: null
     evidence_refs:
       - confirmed-environment-order
-      - phase-3-provider-boundary
+      - phase-6-provider-baseline
   - id: production
     name: Production
     provider_status: NOT_CONFIGURED
@@ -42,4 +42,4 @@ environments:
     endpoint: null
     evidence_refs:
       - confirmed-environment-order
-      - phase-3-provider-boundary
+      - phase-6-provider-baseline
