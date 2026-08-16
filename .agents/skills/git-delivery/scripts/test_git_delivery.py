@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""用 disposable Repo、linked Worktree 和 bare Remote 验收 git-delivery。"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).with_name("git_delivery.py")
+REQUIRED_OUTPUT = {
+    "status",
+    "summary",
+    "changed_targets",
+    "evidence",
+    "error",
+    "next_action",
+    "details",
+}
+BRANCH = "feature/REQ-001-ISSUE-001-tiny-service"
+
+
+class GitDeliveryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="git-delivery-test-")
+        self.base = Path(self.temporary.name)
+        self.workspace = self.base / "workspace"
+        self.repo = self.workspace / "repos" / "tiny-service"
+        self.target = self.workspace / "worktrees" / "REQ-001" / "ISSUE-001-tiny-service"
+        self.remote = self.base / "origin.git"
+        self.repo.mkdir(parents=True)
+        self.target.parent.mkdir(parents=True)
+        self.git(self.repo, "init")
+        self.git(self.repo, "config", "user.email", "local-test@example.invalid")
+        self.git(self.repo, "config", "user.name", "Local Test")
+        (self.repo / "value.txt").write_text("one\n", encoding="utf-8")
+        self.git(self.repo, "add", "value.txt")
+        self.git(self.repo, "commit", "-m", "initial")
+        self.git(self.repo, "branch", "-M", "main")
+        self.run_ok("git", "init", "--bare", str(self.remote))
+        self.git(self.repo, "remote", "add", "origin", str(self.remote))
+        self.git(self.repo, "push", "origin", "main:refs/heads/main")
+        self.git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        self.git(self.repo, "worktree", "add", "-b", BRANCH, str(self.target), "HEAD")
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def run_ok(self, *args: str, cwd: Path = None, env: dict = None) -> subprocess.CompletedProcess:
+        proc = subprocess.run(
+            list(args),
+            cwd=str(cwd) if cwd else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc
+
+    def git(self, cwd: Path, *args: str) -> subprocess.CompletedProcess:
+        return self.run_ok("git", "-C", str(cwd), *args)
+
+    def failing_git_env(self, subcommand: str) -> dict:
+        wrapper_dir = self.base / "git-wrapper-{}".format(subcommand)
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+matched=0
+for argument in "$@"; do
+  if [ "$argument" = "$FAIL_GIT_SUBCOMMAND" ]; then
+    matched=1
+  fi
+done
+"$REAL_GIT" "$@"
+status=$?
+if [ "$status" -eq 0 ] && [ "$matched" -eq 1 ]; then
+  if [ -n "$GIT_POST_SUCCESS_SLEEP" ]; then
+    sleep "$GIT_POST_SUCCESS_SLEEP"
+  fi
+  if [ "$GIT_POST_SUCCESS_FAIL" = "1" ]; then
+    exit 42
+  fi
+fi
+exit "$status"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")),
+                "REAL_GIT": shutil.which("git") or "git",
+                "FAIL_GIT_SUBCOMMAND": subcommand,
+                "GIT_POST_SUCCESS_FAIL": "1",
+                "GIT_POST_SUCCESS_SLEEP": "",
+            }
+        )
+        return env
+
+    def delayed_git_env(self, subcommand: str) -> dict:
+        env = self.failing_git_env(subcommand)
+        env["GIT_POST_SUCCESS_FAIL"] = "0"
+        env["GIT_POST_SUCCESS_SLEEP"] = "31"
+        return env
+
+    def redirecting_git_env(self, target: Path) -> dict:
+        wrapper_dir = self.base / "git-wrapper-redirect"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+matched=0
+for argument in "$@"; do
+  if [ "$argument" = "push" ]; then
+    matched=1
+  fi
+done
+if [ "$matched" -eq 1 ]; then
+  "$REAL_GIT" -C "$2" remote set-url --push origin "$NEW_PUSH_TARGET"
+fi
+exec "$REAL_GIT" "$@"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")),
+                "REAL_GIT": shutil.which("git") or "git",
+                "NEW_PUSH_TARGET": str(target),
+            }
+        )
+        return env
+
+    def invoke(
+        self,
+        action: str,
+        message: str = None,
+        remote: str = None,
+        env: dict = None,
+        extra: list = None,
+        work_item: str = "REQ-001",
+        issue: str = "ISSUE-001",
+        service: str = "tiny-service",
+    ) -> dict:
+        command = [
+            sys.executable,
+            str(SCRIPT),
+            action,
+            "--workspace-root",
+            str(self.workspace),
+            "--work-item",
+            work_item,
+            "--issue",
+            issue,
+            "--service",
+            service,
+        ]
+        if remote is not None:
+            command.extend(("--remote", remote))
+        if message is not None:
+            command.extend(("--message", message))
+        if extra:
+            command.extend(extra)
+        proc = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertTrue(proc.stdout.strip(), proc.stderr)
+        output = json.loads(proc.stdout)
+        self.assertEqual(set(output), REQUIRED_OUTPUT)
+        self.assertEqual(proc.returncode == 0, output["status"] == "PASS")
+        return output
+
+    def stage_delivery_change(self) -> None:
+        (self.target / "delivered.txt").write_text("ready\n", encoding="utf-8")
+        self.git(self.target, "add", "delivered.txt")
+
+    def commit_delivery_change(self) -> dict:
+        self.stage_delivery_change()
+        return self.invoke("commit", message="feat: deliver staged change")
+
+    def test_real_commit_push_inspect_and_idempotent_repeat(self) -> None:
+        committed = self.commit_delivery_change()
+        self.assertEqual(committed["status"], "PASS")
+        sha = committed["details"]["commit_sha"]
+        self.assertRegex(sha, r"^[0-9a-f]{40,64}$")
+        self.assertEqual(committed["details"]["worktree_status"]["clean"], True)
+        self.assertEqual(self.git(self.target, "cat-file", "-t", sha).stdout.strip(), "commit")
+
+        pushed = self.invoke("push")
+        self.assertEqual(pushed["status"], "PASS", pushed)
+        self.assertEqual(pushed["details"]["local_sha"], sha)
+        self.assertEqual(pushed["details"]["upstream_sha"], sha)
+        self.assertEqual(pushed["details"]["remote_sha"], sha)
+        self.assertEqual(self.git(self.remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(), sha)
+        push_sources = [item["source"] for item in pushed["evidence"] if " push " in item["source"]]
+        self.assertEqual(len(push_sources), 1)
+        self.assertIn("--set-upstream origin {}:refs/heads/{}".format(BRANCH, BRANCH), push_sources[0])
+        self.assertNotIn("--force", " ".join(push_sources))
+        self.assertNotIn(" merge ", " ".join(push_sources))
+
+        inspected = self.invoke("inspect")
+        self.assertEqual(inspected["status"], "PASS")
+        self.assertEqual(inspected["details"]["local_sha"], sha)
+        self.assertEqual(inspected["details"]["upstream_sha"], sha)
+        self.assertEqual(inspected["details"]["remote_sha"], sha)
+        repeated = self.invoke("push")
+        self.assertEqual(repeated["status"], "PASS")
+        self.assertEqual(repeated["changed_targets"], [])
+
+    def test_nonzero_after_real_commit_or_push_reports_observed_changes(self) -> None:
+        before = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
+        self.stage_delivery_change()
+        commit_result = self.invoke(
+            "commit",
+            message="feat: command reports failure after commit",
+            env=self.failing_git_env("commit"),
+        )
+        after = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(commit_result["status"], "FAIL")
+        self.assertNotEqual(after, before)
+        self.assertEqual(commit_result["details"]["local_sha"], after)
+        self.assertTrue(any(after in target for target in commit_result["changed_targets"]))
+
+        push_result = self.invoke("push", env=self.failing_git_env("push"))
+        self.assertEqual(push_result["status"], "FAIL")
+        self.assertEqual(push_result["details"]["remote_sha"], after)
+        self.assertEqual(push_result["details"]["upstream_sha"], after)
+        self.assertTrue(any("refs/heads/{}".format(BRANCH) in target for target in push_result["changed_targets"]))
+        self.assertTrue(any(".upstream=" in target for target in push_result["changed_targets"]))
+
+    def test_commit_postcondition_failure_reports_new_head(self) -> None:
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text(
+            """#!/bin/sh
+printf 'hook-added\n' > hook-added.txt
+git add hook-added.txt
+""",
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+        before = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
+        self.stage_delivery_change()
+        failed = self.invoke("commit", message="test: hook changes frozen tree")
+        actual = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertNotEqual(actual, before)
+        self.assertEqual(failed["details"]["local_sha"], actual)
+        self.assertEqual(failed["details"]["commit_sha"], actual)
+        self.assertTrue(any(actual in target for target in failed["changed_targets"]))
+
+    def test_timeout_after_real_commit_or_push_reports_observed_changes(self) -> None:
+        before = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
+        self.stage_delivery_change()
+        commit_result = self.invoke(
+            "commit",
+            message="feat: command times out after commit",
+            env=self.delayed_git_env("commit"),
+        )
+        after = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(commit_result["status"], "FAIL")
+        self.assertNotEqual(after, before)
+        self.assertEqual(commit_result["details"]["local_sha"], after)
+        self.assertTrue(any(after in target for target in commit_result["changed_targets"]))
+        self.assertTrue(any("timeout=30s" in item["reference"] for item in commit_result["evidence"]))
+
+        push_result = self.invoke("push", env=self.delayed_git_env("push"))
+        self.assertEqual(push_result["status"], "FAIL")
+        self.assertEqual(push_result["details"]["remote_sha"], after)
+        self.assertEqual(push_result["details"]["upstream_sha"], after)
+        self.assertTrue(any("refs/heads/{}".format(BRANCH) in target for target in push_result["changed_targets"]))
+        self.assertTrue(any("timeout=30s" in item["reference"] for item in push_result["evidence"]))
+
+    def test_push_uses_one_actual_push_target(self) -> None:
+        committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
+        self.git(self.target, "push", "--set-upstream", "origin", "{}:refs/heads/{}".format(BRANCH, BRANCH))
+
+        push_remote = self.base / "push-target.git"
+        self.run_ok("git", "init", "--bare", str(push_remote))
+        self.git(self.repo, "push", str(push_remote), "main:refs/heads/main")
+        self.git(push_remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        self.git(self.target, "remote", "set-url", "--push", "origin", str(push_remote))
+        pushed = self.invoke("push")
+        self.assertEqual(pushed["status"], "PASS")
+        self.assertEqual(self.git(push_remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(), sha)
+        self.assertTrue(any("refs/heads/{}".format(BRANCH) in target for target in pushed["changed_targets"]))
+        expected_fingerprint = "sha256:{}".format(hashlib.sha256(str(push_remote).encode("utf-8")).hexdigest())
+        fetch_fingerprint = "sha256:{}".format(hashlib.sha256(str(self.remote).encode("utf-8")).hexdigest())
+        self.assertEqual(pushed["details"]["remote_target_fingerprint"], expected_fingerprint)
+        self.assertEqual(pushed["details"]["remote_target_fingerprint_after"], expected_fingerprint)
+        self.assertNotEqual(expected_fingerprint, fetch_fingerprint)
+        self.assertTrue(
+            all(
+                expected_fingerprint in item["reference"]
+                for item in pushed["evidence"]
+                if "push-target" in item["source"] or "get-url --push" in item["source"]
+            )
+        )
+
+        second_remote = self.base / "second-push-target.git"
+        self.run_ok("git", "init", "--bare", str(second_remote))
+        self.git(self.target, "remote", "set-url", "--add", "--push", "origin", str(second_remote))
+        ambiguous = self.invoke("push")
+        self.assertEqual(ambiguous["status"], "BLOCKED")
+        self.assertIn("唯一 Push Target", ambiguous["error"]["cause"])
+
+    def test_remote_default_branch_is_blocked_before_push(self) -> None:
+        self.git(self.target, "push", "origin", "{}:refs/heads/{}".format(BRANCH, BRANCH))
+        self.git(self.remote, "symbolic-ref", "HEAD", "refs/heads/{}".format(BRANCH))
+        inspected = self.invoke("inspect")
+        self.assertEqual(inspected["status"], "PASS")
+        self.commit_delivery_change()
+        blocked = self.invoke("push")
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertIn("默认分支", blocked["error"]["cause"])
+        self.assertEqual(blocked["details"]["remote_default_branch"], BRANCH)
+
+    def test_push_target_change_during_action_is_reported(self) -> None:
+        other_remote = self.base / "changed-target.git"
+        self.run_ok("git", "init", "--bare", str(other_remote))
+        self.git(self.repo, "push", str(other_remote), "main:refs/heads/main")
+        self.git(other_remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        committed = self.commit_delivery_change()
+        failed = self.invoke("push", env=self.redirecting_git_env(other_remote))
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertIn("Push Target 已变化", failed["error"]["cause"])
+        self.assertNotEqual(
+            failed["details"]["remote_target_fingerprint"],
+            failed["details"]["remote_target_fingerprint_after"],
+        )
+        self.assertEqual(
+            self.git(other_remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(),
+            committed["details"]["commit_sha"],
+        )
+        self.assertTrue(
+            any(
+                failed["details"]["remote_target_fingerprint_after"] in target
+                and "refs/heads/{}".format(BRANCH) in target
+                for target in failed["changed_targets"]
+            )
+        )
+        serialized = json.dumps(failed, ensure_ascii=False)
+        self.assertNotIn(str(other_remote), serialized)
+        self.assertNotIn(str(self.remote), serialized)
+
+    def test_provider_managed_ref_change_is_recorded_without_false_failure(self) -> None:
+        hook = self.remote / "hooks" / "post-receive"
+        hook.write_text(
+            """#!/bin/sh
+while read old_sha new_sha ref_name; do
+  {git} --git-dir={remote} update-ref refs/pull/1/head "$new_sha"
+done
+""".format(git=shlex.quote(shutil.which("git") or "git"), remote=shlex.quote(str(self.remote))),
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+        committed = self.commit_delivery_change()
+        pushed = self.invoke("push")
+        self.assertEqual(pushed["status"], "PASS", pushed)
+        self.assertEqual(pushed["details"]["remote_sha"], committed["details"]["commit_sha"])
+        self.assertEqual(pushed["details"]["non_branch_tag_ref_changes"], ["refs/pull/1/head"])
+        self.assertIn("refs/pull/1/head", pushed["details"]["remote_ref_changes"])
+
+    def test_push_blocks_config_expansion_and_reports_unexpected_remote_refs(self) -> None:
+        committed = self.commit_delivery_change()
+        first_sha = committed["details"]["commit_sha"]
+        self.git(self.target, "tag", "-a", "local-only", "-m", "local-only", first_sha)
+        self.git(self.target, "config", "push.followTags", "true")
+        self.git(self.target, "config", "remote.origin.mirror", "true")
+        mirror = self.invoke("push")
+        self.assertEqual(mirror["status"], "BLOCKED")
+        self.assertIn("Mirror Push", mirror["error"]["cause"])
+        self.git(self.target, "config", "--unset", "remote.origin.mirror")
+        self.git(
+            self.target,
+            "config",
+            "--add",
+            "remote.origin.push",
+            "refs/tags/local-only:refs/tags/configured-extra",
+        )
+        pushed = self.invoke("push")
+        self.assertEqual(pushed["status"], "PASS", pushed)
+        remote_refs = self.git(self.remote, "for-each-ref", "--format=%(refname)").stdout.splitlines()
+        self.assertNotIn("refs/tags/local-only", remote_refs)
+
+        hook = self.remote / "hooks" / "post-receive"
+        hook.write_text(
+            """#!/bin/sh
+while read old_sha new_sha ref_name; do
+  {git} --git-dir={remote} update-ref refs/tags/unexpected "$new_sha"
+done
+""".format(git=shlex.quote(shutil.which("git") or "git"), remote=shlex.quote(str(self.remote))),
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+        (self.target / "second.txt").write_text("two\n", encoding="utf-8")
+        self.git(self.target, "add", "second.txt")
+        second = self.invoke("commit", message="feat: second delivery")
+        second_sha = second["details"]["commit_sha"]
+        failed = self.invoke("push")
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertEqual(failed["details"]["remote_sha"], second_sha)
+        self.assertIn("refs/tags/unexpected", failed["details"]["remote_ref_changes"])
+        self.assertTrue(any("refs/tags/unexpected" in target for target in failed["changed_targets"]))
+
+    def test_commit_rejects_empty_unstaged_untracked_and_dirty_baseline(self) -> None:
+        empty = self.invoke("commit", message="test: empty")
+        self.assertEqual(empty["status"], "BLOCKED")
+        self.assertIn("Index 为空", empty["error"]["cause"])
+
+        self.stage_delivery_change()
+        (self.target / "untracked.txt").write_text("no\n", encoding="utf-8")
+        untracked = self.invoke("commit", message="test: reject untracked")
+        self.assertEqual(untracked["status"], "BLOCKED")
+        self.assertTrue(untracked["details"]["worktree_status"]["untracked"])
+        (self.target / "untracked.txt").unlink()
+
+        (self.target / "delivered.txt").write_text("changed after stage\n", encoding="utf-8")
+        unstaged = self.invoke("commit", message="test: reject unstaged")
+        self.assertEqual(unstaged["status"], "BLOCKED")
+        self.assertTrue(unstaged["details"]["worktree_status"]["unstaged"])
+        (self.target / "delivered.txt").write_text("ready\n", encoding="utf-8")
+
+        (self.repo / "baseline.txt").write_text("dirty\n", encoding="utf-8")
+        baseline = self.invoke("commit", message="test: reject dirty baseline")
+        self.assertEqual(baseline["status"], "BLOCKED")
+        self.assertIn("基准不是 clean", baseline["error"]["cause"])
+
+    def test_wrong_branch_repo_upstream_and_remote_are_rejected(self) -> None:
+        self.git(self.target, "switch", "-c", "unexpected-branch")
+        wrong_branch = self.invoke("inspect")
+        self.assertEqual(wrong_branch["status"], "BLOCKED")
+        self.assertIn("Branch", wrong_branch["error"]["cause"])
+
+        self.git(self.target, "switch", BRANCH)
+        (self.target / "pending.txt").write_text("pending\n", encoding="utf-8")
+        dirty_push = self.invoke("push")
+        self.assertEqual(dirty_push["status"], "BLOCKED")
+        self.assertIn("必须 clean", dirty_push["error"]["cause"])
+        (self.target / "pending.txt").unlink()
+
+        other = self.base / "other.git"
+        self.run_ok("git", "init", "--bare", str(other))
+        self.git(self.target, "remote", "add", "other", str(other))
+        self.git(self.target, "config", "branch.{}.remote".format(BRANCH), "other")
+        self.git(self.target, "config", "branch.{}.merge".format(BRANCH), "refs/heads/{}".format(BRANCH))
+        wrong_upstream = self.invoke("push")
+        self.assertEqual(wrong_upstream["status"], "BLOCKED")
+        self.assertIn("Upstream", wrong_upstream["error"]["cause"])
+
+        self.git(self.target, "config", "--unset", "branch.{}.remote".format(BRANCH))
+        self.git(self.target, "config", "--unset", "branch.{}.merge".format(BRANCH))
+        missing = self.invoke("inspect", remote="missing")
+        self.assertEqual(missing["status"], "NOT_CONFIGURED")
+        malformed = self.invoke("inspect", remote="../origin")
+        self.assertEqual(malformed["status"], "BLOCKED")
+
+        self.git(self.repo, "worktree", "remove", str(self.target))
+        self.target.mkdir(parents=True)
+        self.git(self.target, "init")
+        self.git(self.target, "config", "user.email", "local-test@example.invalid")
+        self.git(self.target, "config", "user.name", "Local Test")
+        (self.target / "other.txt").write_text("other\n", encoding="utf-8")
+        self.git(self.target, "add", "other.txt")
+        self.git(self.target, "commit", "-m", "other")
+        self.git(self.target, "branch", "-M", BRANCH)
+        wrong_repo = self.invoke("commit", message="test: wrong repo")
+        self.assertEqual(wrong_repo["status"], "BLOCKED")
+        self.assertIn("linked Git Worktree", wrong_repo["error"]["cause"])
+
+    def test_missing_git_remote_failure_and_forbidden_cli_are_real_statuses(self) -> None:
+        env = os.environ.copy()
+        env["PATH"] = ""
+        no_git = self.invoke("inspect", env=env)
+        self.assertEqual(no_git["status"], "NOT_CONFIGURED")
+        self.assertEqual(no_git["error"]["location"], "runtime.git")
+
+        self.git(self.target, "remote", "set-url", "origin", str(self.base / "absent.git"))
+        unavailable = self.invoke("inspect")
+        self.assertEqual(unavailable["status"], "BLOCKED")
+        self.assertTrue(any("ls-remote" in item["source"] for item in unavailable["evidence"]))
+
+        forbidden_action = self.invoke("merge")
+        self.assertEqual(forbidden_action["status"], "BLOCKED")
+        forbidden_option = self.invoke("commit", message="test: forbidden", extra=["--amend"])
+        self.assertEqual(forbidden_option["status"], "BLOCKED")
+        forbidden_force = self.invoke("push", extra=["--force"])
+        self.assertEqual(forbidden_force["status"], "BLOCKED")
+
+    def test_all_five_deterministic_branch_mappings(self) -> None:
+        mappings = {
+            "REQ": "feature",
+            "BUG": "fix",
+            "INC": "hotfix",
+            "DEBT": "refactor",
+            "MAINT": "chore",
+        }
+        for number, (prefix, branch_type) in enumerate(mappings.items(), start=1000):
+            work_item = "{}-{}".format(prefix, number)
+            issue = "ISSUE-{}".format(number)
+            branch = "{}/{}-{}-tiny-service".format(branch_type, work_item, issue)
+            target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
+            target.parent.mkdir()
+            self.git(self.repo, "worktree", "add", "-b", branch, str(target), "HEAD")
+            with self.subTest(work_item=work_item):
+                inspected = self.invoke("inspect", work_item=work_item, issue=issue)
+                self.assertEqual(inspected["status"], "PASS")
+                self.assertEqual(inspected["details"]["branch"], branch)
+
+    def test_active_merge_state_is_blocked_before_commit(self) -> None:
+        (self.target / "branch-only.txt").write_text("branch\n", encoding="utf-8")
+        self.git(self.target, "add", "branch-only.txt")
+        self.git(self.target, "commit", "-m", "branch change")
+        (self.repo / "main-only.txt").write_text("main\n", encoding="utf-8")
+        self.git(self.repo, "add", "main-only.txt")
+        self.git(self.repo, "commit", "-m", "main change")
+        self.git(self.target, "merge", "--no-commit", "--no-ff", "main")
+
+        blocked = self.invoke("commit", message="test: must not create merge commit")
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertIn("MERGE_HEAD", blocked["error"]["cause"])
+        self.assertEqual(self.git(self.target, "rev-parse", "HEAD").stdout.strip(), blocked["details"]["local_sha"])
+
+
+if __name__ == "__main__":
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(GitDeliveryTest)
+    completed = unittest.TextTestRunner(verbosity=2).run(suite)
+    if completed.wasSuccessful():
+        print(
+            json.dumps(
+                {
+                    "capability": "git-delivery",
+                    "status": "PASS",
+                    "evidence": [
+                        "真实 staged Commit 已创建，Tree 与单父 SHA 均已验证",
+                        "本地 bare Remote 已完成非强制 Push，local/upstream/remote SHA 一致",
+                        "五类 Branch 已验证；重复 Push 幂等，dirty、空 Index、活动 Merge 与错误关联均被拒绝",
+                        "实际唯一 Push Target、配置隔离、完整 Ref 差异和失败后副作用回读均已验证",
+                        "缺失 Git/Remote 返回真实 NOT_CONFIGURED 或 BLOCKED，未模拟 PR/CI Provider",
+                    ],
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        )
+    sys.exit(0 if completed.wasSuccessful() else 1)

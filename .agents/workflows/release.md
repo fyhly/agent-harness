@@ -47,5 +47,6 @@ Release 不是顶层对象，也不能把 Merge 或 Deploy 成功等同于发布
 - `ROLLED_BACK`：已完成并验证回滚；Release 未成功，需记录后续修复或重新发布条件。
 - `ASK_HUMAN`：Production Approval 或继续、暂停、回滚的重大风险决策。
 
-在当前 Phase 2 中不执行真实 Release。需要真实外部动作时，必须返回 `NOT_CONFIGURED`（能力）和
+当前 Phase 5 不执行真实 Release，也不配置 Artifact、Deployment、Observability 或 Production
+Provider；这些能力由 Phase 6 接入。需要真实外部动作时必须返回 `NOT_CONFIGURED`（能力）和
 `BLOCKED`（Workflow），不得返回 `RELEASED` 或 `PASS`。

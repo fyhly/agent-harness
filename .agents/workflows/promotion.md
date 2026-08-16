@@ -3,7 +3,8 @@
 ## 目的
 
 将合并后默认分支 Commit 构建出的同一不可变 Artifact 按 `Daily → Staging → Production` 逐级
-推进并记录 Gate 证据。Phase 2 仅定义协议，不连接或调用真实 Build、Deploy、Test、Observability Provider。
+推进并记录 Gate 证据。当前 Phase 5 保留本协议，但不连接或调用真实 Build、Deploy、环境 Test、
+Observability Provider；这些能力由 Phase 6 接入。
 
 ## 输入
 
@@ -46,5 +47,6 @@
 - `FAIL`：部署、测试、迁移、验证或回滚失败；停止推进并进入 Troubleshooting/安全恢复。
 - `ASK_HUMAN`：Production Approval、重大风险取舍或回滚/继续的高影响决策。
 
-在当前 Phase 2 中，真实 Provider 均未接入，因此任何真实 Promotion 请求必须返回
+当前 Phase 5 未接入 Artifact、Deployment、环境 Testing 或 Observability Provider，因此任何真实
+Promotion 请求必须返回
 `NOT_CONFIGURED`（能力）和 `BLOCKED`（Workflow），不得返回 `PASS`。

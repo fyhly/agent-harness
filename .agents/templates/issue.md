@@ -53,7 +53,12 @@
 - 决定或 ADR：`<相对链接或 NONE>`
 - 分支（Branch）：`<引用或 NOT_CREATED>`
 - 工作树（Worktree）：`<引用或 NOT_CREATED>`
-- 变更审查：`<引用或 NOT_CREATED>`
+- 本地提交（Commit）：`<完整 SHA 或 NOT_CREATED>`
+- 推送（Push）：`<Remote、Branch、远端 SHA、时间、结果或 NOT_RUN>`
+- 拉取请求（PR / MR）：`<编号和 URL、Head、Base、Head SHA 或 NOT_CREATED>`
+- 必需 CI：`<当前 Head SHA、检查和 Provider Evidence 或 NOT_RUN>`
+- 独立评审（Review）：`<Reviewer、决定、Head SHA、阻塞项和复审证据或 NOT_RUN>`
+- 合并就绪门禁：`<READY_TO_MERGE、BLOCKED 或 NOT_EVALUATED；附同一 SHA 的证据>`
 
 ## 交接
 

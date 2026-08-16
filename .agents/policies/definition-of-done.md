@@ -25,11 +25,16 @@ Merge 或发布。
 
 每个 Issue 在本地实现完成后还必须满足：
 
-- 变更已按授权 Commit 和 Push，并关联可追溯的 PR 或 MR；
-- 必需 CI 检查有真实成功证据；
-- 独立 Reviewer 已完成审查，阻塞性意见已修复、重新测试并复审；
+- 变更已按授权 Commit 和非 Force Push，本地 Commit SHA 与远端 Head SHA 一致；
+- Draft PR 或 MR 已关联精确 Issue、Repository、Head、Base 和当前 SHA；
+- 当前 PR Head SHA 的全部 required CI 检查有真实 `PASS` 证据；
+- 独立 Reviewer 已对当前 SHA 完成审查；阻塞性意见已修复、重新测试、Push、CI 和复审；
+- PR Provider 证明 Review `APPROVED` 且没有未解决阻塞项；以上条件聚合为 `READY_TO_MERGE`；
 - Git、CI 或 Review Provider 未配置时按 [Provider 状态](provider-status.md) 保持 `BLOCKED`，不得以
   `LOCAL_READY` 代替交付完成。
+
+`READY_TO_MERGE` 只表示交付 Gate 满足，不是 Merge、自动合并或人工批准。Merge 始终需要人工明确
+决定，且本完成定义不授权 Agent 执行 Merge。
 
 ## 分类完成条件
 

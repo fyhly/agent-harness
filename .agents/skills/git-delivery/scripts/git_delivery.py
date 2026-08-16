@@ -1,0 +1,1216 @@
+#!/usr/bin/env python3
+"""安全执行固定 Issue Worktree 的本地 Git Commit、检查和 Push。"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from typing import Dict, List, Optional, Tuple
+
+
+WORK_ITEM_RE = re.compile(r"^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$")
+ISSUE_RE = re.compile(r"^ISSUE-[0-9]{3,}$")
+SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+BRANCH_TYPES = {
+    "REQ": "feature",
+    "BUG": "fix",
+    "INC": "hotfix",
+    "DEBT": "refactor",
+    "MAINT": "chore",
+}
+
+
+class DeliveryError(Exception):
+    def __init__(
+        self,
+        status: str,
+        location: str,
+        cause: str,
+        fix: str,
+        proofs: Optional[List[Dict[str, str]]] = None,
+        changed_targets: Optional[List[str]] = None,
+        details: Optional[Dict[str, object]] = None,
+    ) -> None:
+        super().__init__(cause)
+        self.status = status
+        self.location = location
+        self.cause = cause
+        self.fix = fix
+        self.proofs = proofs or []
+        self.changed_targets = changed_targets or []
+        self.details = details or {}
+
+
+class JsonParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise DeliveryError("BLOCKED", "input", message, "按 SKILL.md 提供完整且有效的参数")
+
+
+def now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def evidence(kind: str, source: str, reference: str, summary: str) -> Dict[str, str]:
+    return {
+        "type": kind,
+        "source": source,
+        "timestamp": now(),
+        "reference": reference,
+        "summary": summary,
+    }
+
+
+def result(
+    status: str,
+    summary: str,
+    changed_targets: Optional[List[str]] = None,
+    proofs: Optional[List[Dict[str, str]]] = None,
+    error: Optional[Dict[str, str]] = None,
+    next_action: Optional[str] = None,
+    details: Optional[Dict[str, object]] = None,
+) -> Dict[str, object]:
+    return {
+        "status": status,
+        "summary": summary,
+        "changed_targets": changed_targets or [],
+        "evidence": proofs or [],
+        "error": error,
+        "next_action": next_action,
+        "details": details or {},
+    }
+
+
+def fail(exc: DeliveryError) -> Dict[str, object]:
+    return result(
+        exc.status,
+        exc.cause,
+        changed_targets=exc.changed_targets,
+        proofs=exc.proofs,
+        error={"location": exc.location, "cause": exc.cause, "fix": exc.fix},
+        next_action=exc.fix,
+        details=exc.details,
+    )
+
+
+def redact(value: str) -> str:
+    value = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@", r"\1<redacted>@", value)
+    return re.sub(
+        r"(?i)(token|password|passwd|secret|authorization)=([^\s&]+)",
+        r"\1=<redacted>",
+        value,
+    )
+
+
+def command_reference(proc: subprocess.CompletedProcess, hide_output: bool = False) -> str:
+    if hide_output:
+        return "exit={}; output=<redacted>".format(proc.returncode)
+    output = redact((proc.stdout + proc.stderr).strip()).replace("\n", " | ")
+    return "exit={}; output={}".format(proc.returncode, output[:1000] or "<empty>")
+
+
+def remote_command_reference(proc: subprocess.CompletedProcess, remote_target: str) -> str:
+    reference = command_reference(proc)
+    for value in (remote_target, redact(remote_target)):
+        if value:
+            reference = reference.replace(value, "<remote-target>")
+    return "{}; target_fingerprint={}".format(reference, remote_target_fingerprint(remote_target))
+
+
+def remote_target_fingerprint(remote_target: str) -> str:
+    normalized = re.sub(r"^[^/@\s]+@", "<identity>@", redact(remote_target))
+    return "sha256:{}".format(hashlib.sha256(normalized.encode("utf-8")).hexdigest())
+
+
+def run_git(
+    cwd: Path,
+    *args: str,
+    input_text: Optional[str] = None,
+    remote_action: bool = False,
+    reconcile_timeout: bool = False,
+) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        return subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            input=input_text,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            env=env,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        if reconcile_timeout:
+            stdout = exc.stdout or ""
+            stderr = exc.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode(errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode(errors="replace")
+            completed = subprocess.CompletedProcess(
+                ["git", "-C", str(cwd), *args],
+                124,
+                stdout,
+                "{}\ntimeout=30s; Git 命令已终止，动作可能已产生副作用".format(stderr).strip(),
+            )
+            completed.timed_out = True
+            return completed
+        raise DeliveryError(
+            "BLOCKED" if remote_action else "FAIL",
+            "git.{}".format(args[0] if args else "command"),
+            "Git 命令在 30 秒内未完成",
+            "检查 Git 状态或 Remote 连通性后重试",
+            [
+                evidence(
+                    "命令输出",
+                    (
+                        "git -C {} <remote-command>".format(cwd)
+                        if remote_action
+                        else "git -C {} {}".format(cwd, " ".join(args))
+                    ),
+                    "timeout=30s",
+                    "Git 命令超时，未将未知结果标记为成功",
+                )
+            ],
+        ) from exc
+
+
+def inside(root: Path, candidate: Path) -> bool:
+    try:
+        return os.path.commonpath([str(root), str(candidate)]) == str(root)
+    except ValueError:
+        return False
+
+
+def validate_identifier(value: str, pattern: re.Pattern, name: str) -> None:
+    if Path(value).is_absolute() or ".." in Path(value).parts or not pattern.fullmatch(value):
+        raise DeliveryError(
+            "BLOCKED",
+            name,
+            "{} 不符合固定格式或试图覆盖路径：{}".format(name, value),
+            "提供符合 SKILL.md 约束的 {}".format(name),
+        )
+
+
+def safe_path(root: Path, candidate: Path, location: str) -> Path:
+    resolved = candidate.resolve(strict=False)
+    if not inside(root, resolved):
+        raise DeliveryError(
+            "BLOCKED",
+            location,
+            "路径解析后越过 Workspace 边界：{}".format(candidate),
+            "移除越界符号链接并使用固定 Workspace 布局",
+        )
+    return resolved
+
+
+def reject_symlink(path: Path, location: str) -> None:
+    if path.is_symlink():
+        raise DeliveryError(
+            "BLOCKED",
+            location,
+            "固定路径不得是符号链接：{}".format(path),
+            "移除符号链接并使用边界内的真实目录",
+        )
+
+
+def git_path(cwd: Path, raw: str) -> Path:
+    path = Path(raw.strip())
+    return (path if path.is_absolute() else cwd / path).resolve()
+
+
+def require_runtime() -> None:
+    if sys.version_info < (3, 9):
+        raise DeliveryError(
+            "NOT_CONFIGURED",
+            "runtime.python",
+            "需要 Python 3.9 或更高版本",
+            "使用 Python 3.9+ 运行本脚本",
+        )
+    if shutil.which("git") is None:
+        raise DeliveryError(
+            "NOT_CONFIGURED",
+            "runtime.git",
+            "Git CLI 未配置",
+            "安装 Git 并确保 git 可从 PATH 调用",
+            [evidence("环境", "PATH lookup", "git=not-found", "未找到 Git CLI")],
+        )
+
+
+def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str]:
+    require_runtime()
+    validate_identifier(args.work_item, WORK_ITEM_RE, "work_item")
+    validate_identifier(args.issue, ISSUE_RE, "issue")
+    validate_identifier(args.service, SERVICE_RE, "service")
+    validate_identifier(args.remote, REMOTE_RE, "remote")
+
+    raw_root = Path(args.workspace_root)
+    if ".." in raw_root.parts:
+        raise DeliveryError(
+            "BLOCKED",
+            "workspace_root",
+            "workspace_root 不得包含 .. 路径段",
+            "传入规范化后的 Workspace 根路径",
+        )
+    root = raw_root.resolve()
+    if not root.is_dir():
+        raise DeliveryError(
+            "BLOCKED",
+            "workspace_root",
+            "Workspace 根目录不存在：{}".format(root),
+            "传入现存 Workspace 根目录",
+        )
+
+    repos = root / "repos"
+    worktrees = root / "worktrees"
+    for path, location in ((repos, "repos"), (worktrees, "worktrees")):
+        reject_symlink(path, location)
+        if not path.is_dir():
+            raise DeliveryError(
+                "BLOCKED",
+                location,
+                "Workspace 缺少真实目录：{}".format(path),
+                "按架构基线创建 repos/ 与 worktrees/ 目录",
+            )
+
+    repo = repos / args.service
+    item_dir = worktrees / args.work_item
+    target = item_dir / "{}-{}".format(args.issue, args.service)
+    for path, location in ((repo, "repo_path"), (item_dir, "work_item_path"), (target, "worktree_path")):
+        safe_path(root, path, location)
+        reject_symlink(path, location)
+
+    branch = "{}/{}-{}-{}".format(
+        BRANCH_TYPES[args.work_item.split("-", 1)[0]],
+        args.work_item,
+        args.issue,
+        args.service,
+    )
+    return root, repo, target, branch
+
+
+def read_records(repo: Path) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
+    proc = run_git(repo, "worktree", "list", "--porcelain")
+    proof = evidence(
+        "命令输出",
+        "git -C {} worktree list --porcelain".format(repo),
+        command_reference(proc),
+        "读取 Git Worktree 登记关系",
+    )
+    if proc.returncode:
+        raise DeliveryError("FAIL", str(repo), "无法读取 Git Worktree 登记", "修复 Git 元数据后重试", [proof])
+    records: List[Dict[str, str]] = []
+    current: Dict[str, str] = {}
+    for line in proc.stdout.splitlines() + [""]:
+        if not line:
+            if current:
+                records.append(current)
+                current = {}
+            continue
+        key, _, value = line.partition(" ")
+        current[key] = value
+    return records, proof
+
+
+def list_paths(proc: subprocess.CompletedProcess) -> List[str]:
+    return sorted(path for path in proc.stdout.split("\0") if path)
+
+
+def worktree_status(target: Path) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
+    commands = {
+        "staged": ("diff", "--cached", "--name-only", "-z"),
+        "unstaged": ("diff", "--name-only", "-z"),
+        "untracked": ("ls-files", "--others", "--exclude-standard", "-z"),
+        "unmerged": ("diff", "--name-only", "--diff-filter=U", "-z"),
+    }
+    state: Dict[str, object] = {}
+    proofs: List[Dict[str, str]] = []
+    for name, command in commands.items():
+        proc = run_git(target, *command)
+        proofs.append(
+            evidence(
+                "命令输出",
+                "git -C {} {}".format(target, " ".join(command)),
+                "exit={}; paths={}".format(proc.returncode, len(list_paths(proc)) if not proc.returncode else "unknown"),
+                "读取 {} 状态".format(name),
+            )
+        )
+        if proc.returncode:
+            raise DeliveryError("FAIL", str(target), "无法读取 {} 状态".format(name), "修复 Worktree 后重试", proofs)
+        state[name] = list_paths(proc)
+    state["clean"] = not any(state[name] for name in commands)
+    return state, proofs
+
+
+def validate_association(repo: Path, target: Path, branch: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
+    if not repo.is_dir() or not (repo / ".git").is_dir() or (repo / ".git").is_symlink():
+        raise DeliveryError(
+            "BLOCKED",
+            str(repo),
+            "Repo 不存在或不是具有独立 .git/ 目录的基准 Worktree",
+            "在 repos/<service>/ 放置独立、非 Submodule、非 linked worktree 的 Git Repo",
+        )
+    if not target.is_dir() or not (target / ".git").is_file() or (target / ".git").is_symlink():
+        raise DeliveryError(
+            "BLOCKED",
+            str(target),
+            "目标不存在或不是 linked Git Worktree",
+            "先通过 Issue Worktree Skill 创建精确目标",
+        )
+
+    repo_top = run_git(repo, "rev-parse", "--show-toplevel")
+    baseline = run_git(repo, "status", "--porcelain", "--untracked-files=all")
+    target_top = run_git(target, "rev-parse", "--show-toplevel")
+    common = run_git(target, "rev-parse", "--git-common-dir")
+    current_branch = run_git(target, "symbolic-ref", "--quiet", "--short", "HEAD")
+    head = run_git(target, "rev-parse", "HEAD")
+    records, records_proof = read_records(repo)
+    proofs = [
+        evidence(
+            "命令输出",
+            "git -C {} rev-parse --show-toplevel".format(repo),
+            command_reference(repo_top),
+            "验证 Repo 顶层",
+        ),
+        evidence(
+            "命令输出",
+            "git -C {} status --porcelain --untracked-files=all".format(repo),
+            "exit={}; entries={}".format(baseline.returncode, len(baseline.stdout.splitlines())),
+            "验证 Repo 基准 clean",
+        ),
+        evidence(
+            "命令输出",
+            "git -C {} rev-parse --show-toplevel".format(target),
+            command_reference(target_top),
+            "验证 Worktree 顶层",
+        ),
+        evidence(
+            "命令输出",
+            "git -C {} rev-parse --git-common-dir".format(target),
+            command_reference(common),
+            "验证 Worktree 所属 Repo",
+        ),
+        evidence(
+            "命令输出",
+            "git -C {} symbolic-ref --quiet --short HEAD".format(target),
+            command_reference(current_branch),
+            "验证确定性 Branch",
+        ),
+        records_proof,
+    ]
+    if repo_top.returncode or Path(repo_top.stdout.strip()).resolve() != repo.resolve():
+        raise DeliveryError("BLOCKED", str(repo), "Repo 顶层与固定路径不一致", "修复独立 Repo 布局", proofs)
+    if baseline.returncode:
+        raise DeliveryError("FAIL", str(repo), "无法读取 Repo 基准状态", "修复 Repo 后重试", proofs)
+    if baseline.stdout.strip():
+        raise DeliveryError(
+            "BLOCKED",
+            str(repo),
+            "Repo 基准不是 clean 状态",
+            "先处理 repos/<service>/ 中的现有改动",
+            proofs,
+        )
+    if target_top.returncode or Path(target_top.stdout.strip()).resolve() != target.resolve():
+        raise DeliveryError("BLOCKED", str(target), "目标不是固定路径对应的 Git Worktree", "重新创建精确 Worktree", proofs)
+    if common.returncode or git_path(target, common.stdout) != (repo / ".git").resolve():
+        raise DeliveryError("BLOCKED", str(target), "Worktree 不属于指定 Repo", "使用匹配的 service 重试", proofs)
+    if current_branch.returncode or current_branch.stdout.strip() != branch:
+        raise DeliveryError(
+            "BLOCKED",
+            str(target),
+            "Worktree Branch 与确定性映射不一致",
+            "恢复 Branch {} 后重试".format(branch),
+            proofs,
+        )
+    local_sha = head.stdout.strip()
+    if head.returncode or not SHA_RE.fullmatch(local_sha):
+        raise DeliveryError("BLOCKED", str(target), "无法读取有效 Worktree HEAD", "修复 Git 引用后重试", proofs)
+    expected_ref = "refs/heads/{}".format(branch)
+    record = next(
+        (
+            item
+            for item in records
+            if item.get("worktree") and Path(item["worktree"]).resolve() == target.resolve()
+        ),
+        None,
+    )
+    if record is None or record.get("branch") != expected_ref:
+        raise DeliveryError("BLOCKED", str(target), "Git Worktree 登记关系不一致", "修复登记后重试", proofs)
+
+    status, status_proofs = worktree_status(target)
+    proofs.extend(status_proofs)
+    return {
+        "repo": str(repo),
+        "worktree": str(target),
+        "branch": branch,
+        "local_sha": local_sha,
+        "upstream_sha": None,
+        "remote_sha": None,
+        "upstream": {"status": "UNSET", "remote": None, "branch": None},
+        "remote": None,
+        "baseline_clean": True,
+        "worktree_status": status,
+    }, proofs
+
+
+def require_remote(target: Path, remote: str, proofs: List[Dict[str, str]]) -> Tuple[str, str]:
+    proc = run_git(target, "remote", "get-url", "--push", "--all", remote)
+    proof = evidence(
+        "命令输出",
+        "git -C {} remote get-url --push --all {}".format(target, remote),
+        "{}; target_fingerprint=unavailable".format(command_reference(proc, hide_output=True)),
+        "解析显式 Remote 的实际 Push Target；URL 已脱敏",
+    )
+    proofs.append(proof)
+    if proc.returncode:
+        raise DeliveryError(
+            "NOT_CONFIGURED",
+            "remote.{}".format(remote),
+            "显式 Remote 未配置：{}".format(remote),
+            "为目标 Repo 配置该 Remote 后重试",
+            proofs,
+        )
+    targets = [line for line in proc.stdout.splitlines() if line]
+    if len(targets) != 1:
+        raise DeliveryError(
+            "BLOCKED",
+            "remote.{}".format(remote),
+            "显式 Remote 必须解析为唯一 Push Target，实际数量：{}".format(len(targets)),
+            "保留一个已确认的 Push URL 后重试，避免向多个目标写入",
+            proofs,
+        )
+    fingerprint = remote_target_fingerprint(targets[0])
+    proof["reference"] = "exit=0; output=<redacted>; target_fingerprint={}".format(fingerprint)
+    return targets[0], fingerprint
+
+
+def reject_mirror_remote(target: Path, remote: str, proofs: List[Dict[str, str]]) -> None:
+    proc = run_git(target, "config", "--bool", "--get", "remote.{}.mirror".format(remote))
+    proofs.append(
+        evidence(
+            "命令输出",
+            "git -C {} config --bool --get remote.<explicit>.mirror".format(target),
+            "exit={}; configured={}".format(proc.returncode, proc.stdout.strip() or "unset"),
+            "检查显式 Remote 是否启用 Mirror Push",
+        )
+    )
+    if proc.returncode == 0 and proc.stdout.strip() == "true":
+        raise DeliveryError(
+            "BLOCKED",
+            "remote.{}.mirror".format(remote),
+            "显式 Remote 启用了 Mirror Push，可能扩大 Ref 写入范围",
+            "关闭 remote.<name>.mirror 后再执行精确 Branch Push",
+            proofs,
+        )
+    if proc.returncode not in (0, 1) or (proc.returncode == 0 and proc.stdout.strip() != "false"):
+        raise DeliveryError(
+            "BLOCKED",
+            "remote.{}.mirror".format(remote),
+            "无法确定显式 Remote 的 Mirror 配置",
+            "修复该 Git 配置为 false 或移除后重试",
+            proofs,
+        )
+
+
+def read_remote_default_branch(
+    target: Path,
+    remote: str,
+    remote_target: str,
+    proofs: List[Dict[str, str]],
+) -> str:
+    proc = run_git(target, "ls-remote", "--symref", remote_target, "HEAD", remote_action=True)
+    proofs.append(
+        evidence(
+            "外部能力结果",
+            "git -C {} ls-remote --symref <{}-push-target> HEAD".format(target, remote),
+            remote_command_reference(proc, remote_target),
+            "解析实际 Push Target 的远端默认分支",
+        )
+    )
+    if proc.returncode:
+        raise DeliveryError(
+            "BLOCKED",
+            "remote.{}.HEAD".format(remote),
+            "无法读取实际 Push Target 的远端默认分支",
+            "修复 Remote 可访问性后先确认默认分支，再重试",
+            proofs,
+        )
+    symbolic = [line.split() for line in proc.stdout.splitlines() if line.startswith("ref: ")]
+    if (
+        len(symbolic) != 1
+        or len(symbolic[0]) != 3
+        or symbolic[0][0] != "ref:"
+        or symbolic[0][2] != "HEAD"
+        or not symbolic[0][1].startswith("refs/heads/")
+    ):
+        raise DeliveryError(
+            "BLOCKED",
+            "remote.{}.HEAD".format(remote),
+            "Remote HEAD 未解析为唯一现存默认 Branch",
+            "由 Repository 管理者修复默认分支后重试；不得猜测",
+            proofs,
+        )
+    return symbolic[0][1][len("refs/heads/") :]
+
+
+def read_upstream(
+    target: Path,
+    branch: str,
+    expected_remote: str,
+    proofs: List[Dict[str, str]],
+) -> Dict[str, object]:
+    remote_proc = run_git(target, "config", "--get", "branch.{}.remote".format(branch))
+    merge_proc = run_git(target, "config", "--get", "branch.{}.merge".format(branch))
+    proofs.append(
+        evidence(
+            "命令输出",
+            "git -C {} config --get branch.<deterministic>.{{remote,merge}}".format(target),
+            "remote_exit={}; merge_exit={}".format(remote_proc.returncode, merge_proc.returncode),
+            "读取 Branch Upstream 配置",
+        )
+    )
+    if remote_proc.returncode not in (0, 1) or merge_proc.returncode not in (0, 1):
+        raise DeliveryError("FAIL", branch, "无法读取 Branch Upstream 配置", "修复 Git 配置后重试", proofs)
+    actual_remote = remote_proc.stdout.strip() if remote_proc.returncode == 0 else None
+    merge_ref = merge_proc.stdout.strip() if merge_proc.returncode == 0 else None
+    actual_branch = merge_ref[len("refs/heads/") :] if merge_ref and merge_ref.startswith("refs/heads/") else merge_ref
+    if actual_remote is None and actual_branch is None:
+        return {"status": "UNSET", "remote": None, "branch": None, "sha": None}
+
+    expected = (expected_remote, branch)
+    actual = (actual_remote, actual_branch)
+    state: Dict[str, object] = {
+        "status": "MATCH" if actual == expected else "MISMATCH",
+        "remote": actual_remote,
+        "branch": actual_branch,
+        "sha": None,
+    }
+    if state["status"] == "MATCH":
+        tracking = run_git(target, "rev-parse", "--verify", "@{upstream}")
+        if tracking.returncode == 0 and SHA_RE.fullmatch(tracking.stdout.strip()):
+            state["sha"] = tracking.stdout.strip()
+        elif tracking.returncode not in (0, 128):
+            raise DeliveryError("FAIL", branch, "无法读取本地 Upstream 跟踪 Ref", "修复 Git 引用后重试", proofs)
+        proofs.append(
+            evidence(
+                "命令输出",
+                "git -C {} rev-parse --verify @{{upstream}}".format(target),
+                command_reference(tracking),
+                "读取本地 Upstream SHA",
+            )
+        )
+    return state
+
+
+def read_remote_refs(
+    target: Path,
+    remote: str,
+    remote_target: str,
+    proofs: List[Dict[str, str]],
+    failure_status: str = "BLOCKED",
+) -> Dict[str, str]:
+    proc = run_git(target, "ls-remote", "--refs", remote_target, remote_action=True)
+    proofs.append(
+        evidence(
+            "外部能力结果",
+            "git -C {} ls-remote --refs <{}-push-target>".format(target, remote),
+            remote_command_reference(proc, remote_target),
+            "读取实际 Push Target 的真实 Ref 快照，排除符号 HEAD 与 peeled 伪 Ref",
+        )
+    )
+    if proc.returncode:
+        raise DeliveryError(
+            failure_status,
+            "remote.{}".format(remote),
+            "无法读取显式 Remote 的真实 Branch Ref",
+            "检查认证、网络、权限和 Remote 状态后重试",
+            proofs,
+        )
+    refs: Dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        row = line.split()
+        if len(row) != 2 or not SHA_RE.fullmatch(row[0]) or not row[1]:
+            raise DeliveryError(
+                failure_status,
+                "remote.{}".format(remote),
+                "Remote Ref 返回无法验证的结果",
+                "保留 Evidence 并检查 Remote Provider",
+                proofs,
+            )
+        if row[1] in refs and refs[row[1]] != row[0]:
+            raise DeliveryError(
+                failure_status,
+                "remote.{}".format(remote),
+                "Remote Ref 快照包含冲突的重复 Ref",
+                "保留 Evidence 并检查 Remote Provider",
+                proofs,
+            )
+        refs[row[1]] = row[0]
+    return refs
+
+
+def read_remote_sha(
+    target: Path,
+    remote: str,
+    remote_target: str,
+    branch: str,
+    proofs: List[Dict[str, str]],
+    failure_status: str = "BLOCKED",
+) -> Optional[str]:
+    refs = read_remote_refs(target, remote, remote_target, proofs, failure_status=failure_status)
+    return refs.get("refs/heads/{}".format(branch))
+
+
+def changed_remote_targets(remote: str, before: Dict[str, str], after: Dict[str, str]) -> List[str]:
+    changed = []
+    for ref in sorted(set(before) | set(after)):
+        if before.get(ref) != after.get(ref):
+            changed.append("{}:{}@{}".format(remote, ref, after.get(ref) or "ABSENT"))
+    return changed
+
+
+def reject_active_git_operation(target: Path, proofs: List[Dict[str, str]]) -> None:
+    active = []
+    markers = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer")
+    for marker in markers:
+        proc = run_git(target, "rev-parse", "--git-path", marker)
+        if proc.returncode or not proc.stdout.strip():
+            raise DeliveryError("FAIL", str(target), "无法检查 Git 操作状态", "修复 Git 元数据后重试", proofs)
+        if git_path(target, proc.stdout).exists():
+            active.append(marker)
+    proofs.append(
+        evidence(
+            "命令输出",
+            "git -C {} rev-parse --git-path <operation-markers>".format(target),
+            "active={}".format(",".join(active) if active else "none"),
+            "检查 Merge、Cherry-pick、Revert、Rebase 与 Sequencer 状态",
+        )
+    )
+    if active:
+        raise DeliveryError(
+            "BLOCKED",
+            str(target),
+            "检测到进行中的 Git 操作：{}".format(", ".join(active)),
+            "先安全完成或中止现有 Git 操作，再提交普通单父 Commit",
+            proofs,
+        )
+
+
+def inspect_action(target: Path, branch: str, remote: str, details: Dict[str, object], proofs: List[Dict[str, str]]) -> Dict[str, object]:
+    remote_target, remote_target_fingerprint_before = require_remote(target, remote, proofs)
+    remote_sha = read_remote_sha(target, remote, remote_target, branch, proofs)
+    upstream = read_upstream(target, branch, remote, proofs)
+    details.update(
+        {
+            "remote": remote,
+            "remote_target_fingerprint": remote_target_fingerprint_before,
+            "remote_sha": remote_sha,
+            "remote_ref_status": "PRESENT" if remote_sha else "ABSENT",
+            "upstream": upstream,
+            "upstream_sha": upstream["sha"],
+        }
+    )
+    if upstream["status"] == "MISMATCH":
+        raise DeliveryError(
+            "BLOCKED",
+            branch,
+            "Branch Upstream 与显式 Remote/确定性 Branch 不一致",
+            "恢复为 {}/{} 或移除错误 Upstream 后重试".format(remote, branch),
+            proofs,
+            details=details,
+        )
+    return result(
+        "PASS",
+        "已只读检查本地、Upstream 与真实远端 Git 状态",
+        proofs=proofs,
+        next_action=(
+            "先处理 Worktree 中未交付的变更"
+            if not details["worktree_status"]["clean"]
+            else ("执行 push 并验证真实远端 Ref" if remote_sha != details["local_sha"] else None)
+        ),
+        details=details,
+    )
+
+
+def commit_action(
+    target: Path,
+    branch: str,
+    message: Optional[str],
+    details: Dict[str, object],
+    proofs: List[Dict[str, str]],
+) -> Dict[str, object]:
+    if message is None or not message.strip() or "\x00" in message:
+        raise DeliveryError(
+            "BLOCKED",
+            "message",
+            "commit 需要调用方提供非空且不含 NUL 的 Message",
+            "通过 --message 提供明确 Commit Message",
+            proofs,
+            details=details,
+        )
+    reject_active_git_operation(target, proofs)
+    status = details["worktree_status"]
+    if status["unmerged"]:
+        raise DeliveryError("BLOCKED", str(target), "Index 存在未解决冲突", "先解决冲突并显式 staged", proofs, details=details)
+    if status["unstaged"] or status["untracked"]:
+        raise DeliveryError(
+            "BLOCKED",
+            str(target),
+            "存在 unstaged 或 untracked 变更，拒绝部分不透明提交",
+            "明确处理全部变更并只保留本次 staged 内容",
+            proofs,
+            details=details,
+        )
+    if not status["staged"]:
+        raise DeliveryError("BLOCKED", str(target), "Index 为空，拒绝创建空 Commit", "先显式 staged 本次变更", proofs, details=details)
+
+    index_tree = run_git(target, "write-tree")
+    expected_tree = index_tree.stdout.strip()
+    proofs.append(
+        evidence(
+            "命令输出",
+            "git -C {} write-tree".format(target),
+            command_reference(index_tree),
+            "冻结调用前已 staged 的 Index Tree",
+        )
+    )
+    if index_tree.returncode or not SHA_RE.fullmatch(expected_tree):
+        raise DeliveryError("FAIL", str(target), "无法冻结 staged Index Tree", "修复 Index 后重试", proofs, details=details)
+
+    previous_sha = str(details["local_sha"])
+    proc = run_git(
+        target,
+        "commit",
+        "--file",
+        "-",
+        input_text=message.rstrip() + "\n",
+        reconcile_timeout=True,
+    )
+    proofs.append(
+        evidence(
+            "命令输出",
+            "git -C {} commit --file -".format(target),
+            (
+                "exit=124; timeout=30s; output=<redacted>"
+                if getattr(proc, "timed_out", False)
+                else command_reference(proc, hide_output=True)
+            ),
+            "仅提交调用前已 staged 的 Index；Message 未写入 Evidence",
+        )
+    )
+    if proc.returncode:
+        observed_head = run_git(target, "rev-parse", "HEAD")
+        observed_sha = observed_head.stdout.strip()
+        proofs.append(
+            evidence(
+                "命令输出",
+                "git -C {} rev-parse HEAD".format(target),
+                command_reference(observed_head),
+                "Commit 返回失败后回读实际 HEAD",
+            )
+        )
+        changed = []
+        if observed_head.returncode == 0 and SHA_RE.fullmatch(observed_sha):
+            details["local_sha"] = observed_sha
+            if observed_sha != previous_sha:
+                details["commit_sha"] = observed_sha
+                changed.append("refs/heads/{}@{}".format(branch, observed_sha))
+        try:
+            observed_status, observed_proofs = worktree_status(target)
+            proofs.extend(observed_proofs)
+            details["worktree_status"] = observed_status
+        except DeliveryError as observation_error:
+            proofs.extend(observation_error.proofs)
+        raise DeliveryError(
+            "FAIL",
+            str(target),
+            "Git Commit 返回失败；已回读实际 HEAD 与 Worktree 状态",
+            "根据命令 Evidence 和回读状态处理 Hook 或配置；若 HEAD 已变化，不得盲目重试",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+
+    head = run_git(target, "rev-parse", "HEAD")
+    new_sha = head.stdout.strip()
+    proofs.append(
+        evidence(
+            "命令输出",
+            "git -C {} rev-parse HEAD".format(target),
+            command_reference(head),
+            "读取 Commit 后 HEAD",
+        )
+    )
+    changed = ["refs/heads/{}@{}".format(branch, new_sha)]
+    if head.returncode or not SHA_RE.fullmatch(new_sha) or new_sha == previous_sha:
+        raise DeliveryError(
+            "FAIL",
+            branch,
+            "Commit 后无法验证新的 HEAD SHA",
+            "保留 Git 状态并进入 Troubleshooting",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+    details.update({"local_sha": new_sha, "commit_sha": new_sha})
+    parents = run_git(target, "rev-list", "--parents", "-n", "1", new_sha)
+    committed_tree = run_git(target, "rev-parse", "{}^{{tree}}".format(new_sha))
+    parent_fields = parents.stdout.split()
+    actual_tree = committed_tree.stdout.strip()
+    proofs.extend(
+        [
+            evidence(
+                "命令输出",
+                "git -C {} rev-list --parents -n 1 <commit>".format(target),
+                "exit={}; parent_count={}".format(parents.returncode, max(0, len(parent_fields) - 1)),
+                "验证新 Commit 是接在原 HEAD 后的单父 Commit",
+            ),
+            evidence(
+                "命令输出",
+                "git -C {} rev-parse <commit>^{{tree}}".format(target),
+                command_reference(committed_tree),
+                "验证 Commit Tree 与调用前 staged Index Tree 一致",
+            ),
+        ]
+    )
+    if (
+        parents.returncode
+        or parent_fields != [new_sha, previous_sha]
+        or committed_tree.returncode
+        or actual_tree != expected_tree
+    ):
+        raise DeliveryError(
+            "FAIL",
+            branch,
+            "Commit 已创建，但父提交或 Tree 不符合普通 staged Commit 契约",
+            "保留 Commit SHA，检查 Hook 或并发写入并进入 Troubleshooting",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+    try:
+        post_status, post_proofs = worktree_status(target)
+    except DeliveryError as exc:
+        exc.proofs = proofs + exc.proofs
+        exc.changed_targets = changed
+        exc.details = details
+        raise
+    proofs.extend(post_proofs)
+    details["worktree_status"] = post_status
+    if not post_status["clean"]:
+        raise DeliveryError(
+            "FAIL",
+            str(target),
+            "Commit 已创建，但 Worktree 不再 clean",
+            "保留 Commit SHA，检查 Hook 或并发写入后再推进",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+    return result(
+        "PASS",
+        "已创建并验证 Commit {}".format(new_sha),
+        changed_targets=changed,
+        proofs=proofs,
+        next_action="执行 push 并验证真实远端 Ref",
+        details=details,
+    )
+
+
+def push_action(target: Path, branch: str, remote: str, details: Dict[str, object], proofs: List[Dict[str, str]]) -> Dict[str, object]:
+    if not details["worktree_status"]["clean"]:
+        raise DeliveryError(
+            "BLOCKED",
+            str(target),
+            "Push 前目标 Worktree 必须 clean",
+            "先提交或以可恢复方式处理全部本地变更",
+            proofs,
+            details=details,
+        )
+    remote_target, remote_target_fingerprint_before = require_remote(target, remote, proofs)
+    reject_mirror_remote(target, remote, proofs)
+    branch_ref = "refs/heads/{}".format(branch)
+    remote_default_branch = read_remote_default_branch(target, remote, remote_target, proofs)
+    details["remote_default_branch"] = remote_default_branch
+    details["remote_target_fingerprint"] = remote_target_fingerprint_before
+    if remote_default_branch == branch:
+        raise DeliveryError(
+            "BLOCKED",
+            "remote.{}.HEAD".format(remote),
+            "确定性 Issue Branch 是实际 Push Target 的默认分支",
+            "更正目标 Repository 或默认分支；禁止向默认分支直接 Push",
+            proofs,
+            details=details,
+        )
+    before_refs = read_remote_refs(target, remote, remote_target, proofs)
+    before_sha = before_refs.get(branch_ref)
+    upstream_before = read_upstream(target, branch, remote, proofs)
+    details.update(
+        {
+            "remote": remote,
+            "remote_sha": before_sha,
+            "remote_ref_status": "PRESENT" if before_sha else "ABSENT",
+            "upstream": upstream_before,
+            "upstream_sha": upstream_before["sha"],
+        }
+    )
+    if upstream_before["status"] == "MISMATCH":
+        raise DeliveryError(
+            "BLOCKED",
+            branch,
+            "Branch Upstream 与显式 Remote/确定性 Branch 不一致",
+            "恢复为 {}/{} 或移除错误 Upstream 后重试".format(remote, branch),
+            proofs,
+            details=details,
+        )
+
+    refspec = "{}:refs/heads/{}".format(branch, branch)
+    push_args = (
+        "-c",
+        "push.followTags=false",
+        "-c",
+        "push.recurseSubmodules=no",
+        "-c",
+        "push.gpgSign=false",
+        "-c",
+        "push.pushOption=",
+        "push",
+        "--no-all",
+        "--no-mirror",
+        "--no-delete",
+        "--no-tags",
+        "--no-force",
+        "--no-force-with-lease",
+        "--no-force-if-includes",
+        "--recurse-submodules=no",
+        "--no-prune",
+        "--no-follow-tags",
+        "--no-signed",
+        "--no-atomic",
+        "--no-push-option",
+        "--porcelain",
+        "--set-upstream",
+        remote,
+        refspec,
+    )
+    proc = run_git(target, *push_args, remote_action=True, reconcile_timeout=True)
+    proofs.append(
+        evidence(
+            "外部能力结果",
+            "git -C {} <isolated-push-config> push <negative-safety-flags> --set-upstream {} {}".format(
+                target, remote, refspec
+            ),
+            "exit={}; {}output=<redacted>; pre_target_fingerprint={}".format(
+                proc.returncode,
+                "timeout=30s; " if getattr(proc, "timed_out", False) else "",
+                remote_target_fingerprint_before,
+            ),
+            "按动作前 Target 指纹执行非强制同名 Branch Push；实际 Target 以后置指纹和 Ref 回读为准",
+        )
+    )
+    local_sha = str(details["local_sha"])
+    after_refs: Optional[Dict[str, str]] = None
+    upstream_after: Optional[Dict[str, object]] = None
+    observation_errors = []
+    remote_target_changed = False
+    remote_target_after: Optional[str] = None
+    try:
+        remote_target_after, remote_target_fingerprint_after = require_remote(target, remote, proofs)
+        details["remote_target_fingerprint_after"] = remote_target_fingerprint_after
+        remote_target_changed = remote_target_fingerprint_after != remote_target_fingerprint_before
+    except DeliveryError as exc:
+        details["remote_target_observation"] = "INCOMPLETE"
+        observation_errors.append(exc)
+    try:
+        after_refs = read_remote_refs(target, remote, remote_target, proofs, failure_status="FAIL")
+    except DeliveryError as exc:
+        observation_errors.append(exc)
+    try:
+        upstream_after = read_upstream(target, branch, remote, proofs)
+    except DeliveryError as exc:
+        observation_errors.append(exc)
+
+    changed: List[str] = []
+    changed_refs = set()
+    after_sha: Optional[str] = None
+    if after_refs is not None:
+        changed.extend(changed_remote_targets(remote, before_refs, after_refs))
+        changed_refs = {
+            ref for ref in set(before_refs) | set(after_refs) if before_refs.get(ref) != after_refs.get(ref)
+        }
+        after_sha = after_refs.get(branch_ref)
+        details.update(
+            {
+                "remote_sha": after_sha,
+                "remote_ref_status": "PRESENT" if after_sha else "ABSENT",
+                "remote_ref_changes": sorted(changed_refs),
+            }
+        )
+    else:
+        details["remote_observation"] = "INCOMPLETE"
+
+    if upstream_after is not None:
+        if upstream_after != upstream_before:
+            changed.append(
+                "branch.{}.upstream={}/{}@{}".format(
+                    branch,
+                    upstream_after.get("remote") or "UNSET",
+                    upstream_after.get("branch") or "UNSET",
+                    upstream_after.get("sha") or "ABSENT",
+                )
+            )
+        details.update({"upstream": upstream_after, "upstream_sha": upstream_after["sha"]})
+    else:
+        details["upstream_observation"] = "INCOMPLETE"
+
+    target_observations = [
+        {
+            "fingerprint": remote_target_fingerprint_before,
+            "branch_sha": after_sha,
+        }
+    ]
+    if remote_target_changed and remote_target_after is not None:
+        try:
+            changed_target_refs = read_remote_refs(
+                target,
+                "{}-post-change".format(remote),
+                remote_target_after,
+                proofs,
+                failure_status="FAIL",
+            )
+            changed_target_sha = changed_target_refs.get(branch_ref)
+            target_observations.append(
+                {
+                    "fingerprint": details["remote_target_fingerprint_after"],
+                    "branch_sha": changed_target_sha,
+                }
+            )
+            if changed_target_sha == local_sha:
+                changed.append(
+                    "{}:{}@{}".format(details["remote_target_fingerprint_after"], branch_ref, local_sha)
+                )
+        except DeliveryError as exc:
+            observation_errors.append(exc)
+    details["remote_target_branch_observations"] = target_observations
+
+    if proc.returncode:
+        raise DeliveryError(
+            "BLOCKED" if observation_errors and not remote_target_changed else "FAIL",
+            "remote.{}".format(remote),
+            "Push 返回失败；已尽力回读实际 Push Target、Remote 与 Upstream 状态",
+            (
+                "后置状态不完整；修复认证或网络后先执行 inspect，确认 SHA 再决定是否重试"
+                if observation_errors
+                else "依据回读 Evidence 处理远端拒绝；若已发生变化，不得盲目重试"
+            ),
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+    if remote_target_changed:
+        raise DeliveryError(
+            "FAIL",
+            "remote.{}".format(remote),
+            "Push 执行期间显式 Remote 的实际 Push Target 已变化",
+            "保留前后 Target 指纹和原 Target 后置 Evidence；修复并发配置后先 inspect，不得盲目重试",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+    if observation_errors:
+        raise DeliveryError(
+            "FAIL",
+            "remote.{}".format(remote),
+            "Push 返回成功，但无法完整回读 Remote 或 Upstream 后置状态",
+            "先执行 inspect 恢复完整 Evidence；禁止假定 Push 成功或盲目重试",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+
+    protected_changes = {
+        ref for ref in changed_refs if ref.startswith("refs/heads/") or ref.startswith("refs/tags/")
+    }
+    unexpected_refs = protected_changes - {branch_ref}
+    details["non_branch_tag_ref_changes"] = sorted(changed_refs - protected_changes)
+    if unexpected_refs:
+        raise DeliveryError(
+            "FAIL",
+            "remote.{}".format(remote),
+            "Push 后检测到目标 Branch 以外的 Branch 或 Tag 变化",
+            "保留完整 Ref 差异并进入 Troubleshooting；Provider 派生 Ref 只记录、不归因于客户端",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+    if after_sha != local_sha or upstream_after["status"] != "MATCH" or upstream_after["sha"] != local_sha:
+        raise DeliveryError(
+            "FAIL",
+            "remote.{}".format(remote),
+            "Push 返回成功，但本地、Upstream 或真实远端 SHA 不一致",
+            "保留全部 SHA Evidence 并进入 Troubleshooting；禁止 Force Push",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+    return result(
+        "PASS",
+        "已 Push 并验证本地、Upstream、真实远端 SHA 一致：{}".format(local_sha),
+        changed_targets=changed,
+        proofs=proofs,
+        next_action="使用真实 Git Provider 创建或检查 PR / MR",
+        details=details,
+    )
+
+
+def parse_args(argv: List[str]) -> argparse.Namespace:
+    parser = JsonParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("action", choices=("inspect", "commit", "push"))
+    parser.add_argument("--workspace-root", required=True)
+    parser.add_argument("--work-item", required=True)
+    parser.add_argument("--issue", required=True)
+    parser.add_argument("--service", required=True)
+    parser.add_argument("--message")
+    parser.add_argument("--remote", default="origin")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    details: Dict[str, object] = {}
+    try:
+        args = parse_args(argv if argv is not None else sys.argv[1:])
+        _, repo, target, branch = resolve_inputs(args)
+        details, proofs = validate_association(repo, target, branch)
+        action = {
+            "inspect": lambda: inspect_action(target, branch, args.remote, details, proofs),
+            "commit": lambda: commit_action(target, branch, args.message, details, proofs),
+            "push": lambda: push_action(target, branch, args.remote, details, proofs),
+        }[args.action]
+        output = action()
+    except DeliveryError as exc:
+        if not exc.details and details:
+            exc.details = details
+        output = fail(exc)
+    except Exception as exc:  # 始终保留合同输出，不把未知异常伪装为成功。
+        output = result(
+            "FAIL",
+            "未处理的本地执行错误",
+            error={"location": "runtime", "cause": redact(str(exc)), "fix": "保留输出并进入 Troubleshooting"},
+            next_action="保留输出并进入 Troubleshooting",
+        )
+    print(json.dumps(output, ensure_ascii=False, sort_keys=True))
+    return 0 if output["status"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

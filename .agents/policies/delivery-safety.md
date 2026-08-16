@@ -37,11 +37,19 @@
 
 - `LOCAL_READY` 只依赖本地能力，要求 Worktree 关联、本地测试和开发者自审有真实证据；PR、CI 和
   独立 Reviewer 属于后续交付，不作为本地状态前置；
-- 实现者先自审，再由独立 Reviewer 审阅；
-- Review、测试或 CI 的阻塞性结果未解决前不得推进；
+- Commit 必须限定已确认范围；Push 前后核对精确 Remote、Branch 和 SHA，禁止 Force Push、隐式
+  Fork、覆盖历史或向默认分支直接 Push；
+- PR 默认创建为 Draft，并关联精确 Issue、Head、Base 和 SHA；已有匹配 PR 时检查复用，不重复创建；
+- required CI 必须来自当前 PR Head SHA 的真实 Provider 结果；失败进入 Troubleshooting 修复循环，
+  pending、未知、空结果或旧 SHA 结果均不得当作 `PASS`；
+- 实现者先自审，再由独立 Reviewer 审阅；`CHANGES_REQUESTED` 修复后必须重新测试、Commit、Push、
+  CI 和 Re-review；旧 SHA 的批准立即失效；
+- Review、测试或 CI 的阻塞性结果未解决前不得推进；只有本地 SHA = 远端 SHA = PR Head SHA、
+  required CI `PASS`、独立 Review `APPROVED` 且无阻塞项时才可标记 `READY_TO_MERGE`；
 - 外部 Provider 状态遵循 [Provider Status](provider-status.md)，未配置不得声称 Push、PR、CI、
   Deploy 或 Observability 已成功；
-- Merge、Production Approval 和其他明确的人类决策不得由 Agent 推断完成。
+- `READY_TO_MERGE` 不代表 Merge 批准；Merge、自动合并、Production Approval 和其他明确的人类
+  决策不得由 Agent 推断或执行。
 
 ## Artifact 与环境
 

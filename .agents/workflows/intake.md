@@ -40,7 +40,8 @@
 - 分类必须基于主要目标和当前影响，而不是拟采用的技术方案；
 - 活跃 Incident 的止血优先级高于永久修复分类；后续修复仍归属于该 Incident；
 - 行为是否应改变不清楚时，按 [Human Decision](../policies/human-decision.md) 询问；
-- Intake 只定义路由，Phase 2 不创建真实 Work Item 实例。
+- Intake 只定义分类和路由；真实 Work Item 实例必须在分类与 DoR 输入成立后，按 `work/` 模型和对应
+  Template 创建，不得由 Intake 猜测内容。
 
 ## 失败状态
 

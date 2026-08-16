@@ -68,4 +68,6 @@ Issue 满足 [Definition of Done](definition-of-done.md) 的本地实现完成�
 - `BLOCKED`：缺少上游 Gate、人工批准、Artifact、证据或能力。
 - `NOT_CONFIGURED`：所需 Provider 未配置；Provider 返回此状态，当前 Gate 为 `BLOCKED`。
 
-Phase 2 只定义本协议，不配置环境或调用部署、测试、观测 Provider。
+当前 Phase 5 保留本环境 Gate 协议，但不配置 Artifact、Deployment、环境 Testing 或 Observability
+Provider，也不执行环境推进；这些能力由 Phase 6 接入。未配置时 Provider 返回 `NOT_CONFIGURED`，
+Gate 保持 `BLOCKED`。
