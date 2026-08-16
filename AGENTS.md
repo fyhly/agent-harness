@@ -38,26 +38,23 @@ docs/architecture/agent-engineering-workspace.md
 当前为：
 
 ```text
-Phase 2 — Agent Protocol
+Phase 3 — 系统知识与 Work Item 模型
 ```
 
 只允许维护：
 
-- `.agents/workflows/`；
-- `.agents/policies/`；
-- `.agents/roles/`；
-- `.agents/templates/`；
-- `.agents/skills/`。
+- `docs/system/` 的事实结构与维护规则；
+- `work/` 的五类 Work Item 模型；
 - `README.md`、`AGENTS.md` 与架构文档的阶段一致性同步。
 
 不得提前：
 
-- 填写虚构的 System Knowledge；
-- 创建真实 Work Item；
+- 根据 Repo 名称猜测服务职责、依赖或领域；
+- 创建虚构服务、依赖、领域或示例 Work Item；
 - Clone 或修改真实服务 Repo；
 - 创建真实 Worktree；
 - 接入 PR / MR、CI/CD 或部署 Provider；
-- 把未配置的外部能力标记为 PASS。
+- 把未知事实或未配置能力标记为 PASS。
 
 ## 禁止目录
 

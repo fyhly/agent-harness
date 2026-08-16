@@ -1,0 +1,45 @@
+schema_version: 1
+evidence:
+  - id: confirmed-environment-order
+    source_type: DOCUMENT
+    reference: .agents/policies/environment-gates.md
+    locator: 目的
+    claim: 环境名称与推进顺序为 Local、Daily、Staging、Production。
+  - id: phase-3-provider-boundary
+    source_type: DOCUMENT
+    reference: AGENTS.md
+    locator: 当前阶段
+    claim: Phase 3 未接入环境 Provider 或 endpoint。
+environments:
+  - id: local
+    name: Local
+    provider_status: NOT_CONFIGURED
+    provider: null
+    endpoint: null
+    evidence_refs:
+      - confirmed-environment-order
+      - phase-3-provider-boundary
+  - id: daily
+    name: Daily
+    provider_status: NOT_CONFIGURED
+    provider: null
+    endpoint: null
+    evidence_refs:
+      - confirmed-environment-order
+      - phase-3-provider-boundary
+  - id: staging
+    name: Staging
+    provider_status: NOT_CONFIGURED
+    provider: null
+    endpoint: null
+    evidence_refs:
+      - confirmed-environment-order
+      - phase-3-provider-boundary
+  - id: production
+    name: Production
+    provider_status: NOT_CONFIGURED
+    provider: null
+    endpoint: null
+    evidence_refs:
+      - confirmed-environment-order
+      - phase-3-provider-boundary

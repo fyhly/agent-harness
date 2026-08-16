@@ -87,8 +87,16 @@ agent-harness/
 
 协议只描述可验证的推进条件。依赖外部 Provider 的动作在未配置时必须返回 `NOT_CONFIGURED` 或 `BLOCKED`，不得伪造成功。
 
-## 6. 当前边界
+## 6. 系统知识与 Work Item 模型
 
-当前完成 Phase 2：Agent Protocol。
+`docs/system/` 只保存有证据的系统事实：服务、依赖、环境和领域。没有真实证据时使用合法空结构或明确的 `UNKNOWN`、`NOT_CONFIGURED`，不得根据 Repo 名称猜测职责。
 
-System Knowledge 与 Work Item Model、真实 Repo 与 Worktree、Git Delivery、环境推进仍属于 Phase 3～6，不在当前实现范围内。
+`work/` 只接受 Requirement、Bug、Incident、Tech Debt、Maintenance 五类 Work Item。Issue、Plan、Decision 和 Release 必须归属于具体父 Work Item，不建立全局集合。
+
+文档维护优先更新已有正式来源（Source of Truth），并在变更后检查协议、架构、系统知识和 Work Item 引用的一致性。
+
+## 7. 当前边界
+
+当前完成 Phase 3：系统知识与 Work Item 模型。
+
+真实 Repo 与 Issue 级 Worktree、Git Delivery、环境推进仍属于 Phase 4～6，不在当前实现范围内。
