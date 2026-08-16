@@ -10,4 +10,6 @@
 
 执行任务时先选择 Workflow，再应用对应 Policy、Role 和 Template；只有已配置且产生可验证证据的 Skill 才能返回成功。
 
-当前 Phase 2 只定义协议，不接入真实 Repo、Worktree、CI/CD、部署或其他外部 Provider。
+当前实现 Phase 5：Issue Worktree、本地开发、Commit 和非 Force Push 已接线；GitHub PR、CI 与 Review
+必须通过真实 Provider 验证。当前 `github-cli` 为 `NOT_CONFIGURED`，对应交付链保持 `BLOCKED`。
+Artifact、环境推进、部署、Observability 和 Production Provider 属于 Phase 6，当前不执行。

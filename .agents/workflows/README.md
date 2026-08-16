@@ -13,7 +13,9 @@ Intake
 → Development ↔ Troubleshooting
 → Developer Self Review
 → LOCAL_READY
-→ Review（后续 Git Delivery 阶段）
+→ Commit → Push → Draft PR → required CI → Review Loop → READY_TO_MERGE
+→ 人工 Merge 决定与已验证默认分支 Commit
+→ Build Once
 → Promotion
 → Release
 ```
@@ -43,5 +45,6 @@ Documentation Maintenance 贯穿所有阶段。
 每个 Workflow 明确定义目的、输入、流程、输出、推进条件和失败状态。状态语义来自
 [策略索引](../policies/README.md)：未知、跳过和未配置都不能解释为成功。
 
-Phase 2 只定义协议，不创建真实 Work Item，不接 Repo、CI/CD、Deployment、Observability 或其他
-外部 Provider，也不执行任何真实外部操作。
+当前实现 Phase 5：Repo/Worktree、本地开发、Commit 和非 Force Push 已接线；GitHub PR、CI 与 Review
+依赖真实 `github-cli` Provider，当前 `NOT_CONFIGURED`，因此外部交付 Gate 保持 `BLOCKED`。Promotion
+和 Release 的 Artifact、Deployment、Observability 与 Production Provider 属于 Phase 6，当前不执行。

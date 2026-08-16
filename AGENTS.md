@@ -38,23 +38,26 @@ docs/architecture/agent-engineering-workspace.md
 当前为：
 
 ```text
-Phase 4 — Multi-Repo 与本地开发闭环
+Phase 5 — Git Delivery
 ```
 
 只允许维护：
 
-- `.gitignore`、`repos/` 与 `worktrees/` 的基准和 Issue 级隔离规则；
-- `.agents/skills/README.md` 与 `.agents/skills/issue-worktree/` 的创建、检查和安全清理能力；
-- Development、Delivery Safety 与本地 `LOCAL_READY` 证据接线；
+- `.agents/skills/README.md`、`.agents/skills/git-delivery/` 的 Commit、检查和安全 Push 能力；
+- `.agents/skills/github-delivery/` 的 GitHub preflight、Draft PR、required CI、Review 与
+  `READY_TO_MERGE` 门禁；
+- Review、Delivery Safety、Definition of Done、Provider Status 与 Issue 交付证据接线；
+- `.agents` 与 Workflow 总入口，以及 Intake、Promotion、Release、Environment Gate 的当前阶段边界；
 - `README.md`、`AGENTS.md` 与架构文档的阶段一致性同步。
 
 不得提前：
 
-- 在没有用户提供真实来源时 Clone Repo，或根据 Repo 名称猜测系统事实；
-- 创建业务 Work Item，或把一次性（disposable）验收 Repo 写入 `docs/system/`；
-- 直接在 `repos/` 基准视图开发，或将嵌套 Repo 作为 Submodule/Gitlink 提交；
-- 对有未提交变更（dirty）、越界或关联不一致的 Worktree 强制清理，或删除 Branch；
-- 接入 PR / MR、CI/CD 或部署 Provider；
+- 在 `gh`、认证、Repository、Head、Base 或 SHA 未验证时创建 PR 或声称 GitHub 已配置；
+- 将本地 bare Remote Push 当作 GitHub、PR、CI 或 Review 成功证据；
+- Force Push、覆盖远程历史、自动合并、未授权 Merge 或删除 Branch；
+- 将 pending、unknown、空结果、非 required 检查或旧 SHA 的结果标记为 CI `PASS`；
+- 以实现者自审、旧 SHA 批准或未解决的 `CHANGES_REQUESTED` 代替当前变更的独立 Review；
+- 接入 Artifact、环境、部署、Observability 或 Production Provider；
 - 把未知事实或未配置能力标记为 PASS。
 
 ## 禁止目录

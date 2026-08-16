@@ -124,9 +124,37 @@ Requirement
 `LOCAL_READY` 必须有 Branch/HEAD/Worktree 关联、分层测试和开发者自审证据；它不以 PR、CI 或
 独立 Review 为前置，也不表示 Git 交付完成。
 
-## 8. 当前边界
+## 8. Git Delivery
 
-当前实现 Phase 4：Multi-Repo、Issue Worktree 与本地开发闭环。
+Phase 5 在 `LOCAL_READY` 之后建立固定交付链：
 
-本阶段只用一次性（disposable）独立 Git Repository 验收，不接入正式业务 Repo，不将验收夹具写入系统知识，
-也不创建 PR 或接入 CI。Git Delivery 与环境推进仍属于 Phase 5～6，不在当前实现范围内。
+```text
+LOCAL_READY
+→ Commit
+→ Push
+→ Draft PR
+→ required CI
+→ 独立 Reviewer Loop
+→ READY_TO_MERGE
+```
+
+[Git Delivery Skill](../../.agents/skills/git-delivery/SKILL.md) 只负责精确 Issue Worktree 的 Commit、
+检查和非 Force Push；[GitHub Delivery Skill](../../.agents/skills/github-delivery/SKILL.md) 通过
+`github-cli` 创建或检查 Draft PR，并读取真实 required CI 与 Review 状态。两类 Provider 与每次动作
+结果分开记录；工具、认证、目标或证据未配置时，能力返回 `NOT_CONFIGURED` 或 `BLOCKED`。
+
+CI 失败必须走 Evidence → Reproduce → Root Cause → Fix → Local Verify → Commit → Push → CI Again。
+`CHANGES_REQUESTED` 必须修复、测试、再次 Commit/Push、CI 和复审。新 SHA 会使旧 CI 与 Review
+Evidence 失效。
+
+`READY_TO_MERGE` 要求本地 Commit SHA、远端 Head SHA 和 PR Head SHA 一致，PR 关联正确，当前
+required CI 全部 `PASS`，独立 Review `APPROVED` 且没有未解决阻塞项。该状态不等于 Merge 授权，
+Agent 不执行 Merge 或自动合并；最终重要 Merge Approval 保留给人工。
+
+## 9. 当前边界
+
+当前实现 Phase 5：Git Delivery 与交付门禁。
+
+当前机器未找到 `gh`，认证也无法验证，因此 GitHub Provider 是 `NOT_CONFIGURED`，PR、required CI、Review 和
+`READY_TO_MERGE` 链保持 `BLOCKED`。Phase 4 的 disposable 本地 bare Remote 只验收本地 Git Push，
+不能作为 GitHub 成功证据。本阶段不接入 Artifact、环境、部署或 Production；这些属于 Phase 6。

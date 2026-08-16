@@ -7,6 +7,8 @@ Skill 定义一个具体动作如何执行。所有 Skill 均遵循 [Skill Contr
 | Skill | 能力 | Provider |
 | --- | --- | --- |
 | [Issue Worktree](issue-worktree/SKILL.md) | 创建、检查和安全清理 Issue 级 Git Worktree | 本地 `git-cli`，必需 |
+| [Git Delivery](git-delivery/SKILL.md) | 在精确 Issue Worktree 中 Commit、检查并安全 Push | 本地 `git-cli`，必需 |
+| [GitHub Delivery](github-delivery/SKILL.md) | 创建或检查 Draft PR，并验证 required CI、Review 与 `READY_TO_MERGE` | `github-cli`，必需；当前 `NOT_CONFIGURED` |
 
 每个具体 Skill 使用独立目录：
 
