@@ -19,7 +19,7 @@
 
 ## 当前阶段
 
-当前实现 Phase 5：Git Delivery。
+当前实现 Phase 6：Environment Promotion。
 
 `repos/` 定义独立 Git Repository 基准，`worktrees/` 定义 Issue 级 Branch/Worktree 隔离，
 [Issue Worktree Skill](.agents/skills/issue-worktree/SKILL.md) 提供创建、检查和安全清理能力；
@@ -37,4 +37,22 @@ LOCAL_READY → Commit → Push → Draft PR → required CI → Reviewer Loop �
 当前机器未找到 `gh`，认证也无法验证，GitHub Provider 为 `NOT_CONFIGURED`，因此 PR、CI、Review 和
 `READY_TO_MERGE` 链保持 `BLOCKED`，不得伪造成功。Phase 4 的一次性本地 bare Remote 只验证本地
 Git Push 行为，不代表 GitHub、PR 或 CI 已配置。`READY_TO_MERGE` 不是 Merge 授权；Merge 始终由
-人工明确决定。环境推进和 Production 仍属于 Phase 6。
+人工明确决定。
+
+Phase 6 已定义 [Promotion](.agents/workflows/promotion.md)、[Release](.agents/workflows/release.md) 与
+[Environment Gates](.agents/policies/environment-gates.md) 的本地协议：
+
+```text
+人工 Merge 与已验证默认分支 Commit
+→ Build Once → 同一 Artifact Digest
+→ Daily → Staging
+→ 本次 Production 人工批准
+→ Production → 发布后验证与稳定观察窗
+→ RELEASED | ROLLED_BACK | FAIL | BLOCKED
+```
+
+当前只有协议就绪，不代表真实 Build、部署或发布成功。本机即使存在部分 CLI 或认证子能力，仓库仍未
+提供真实服务、应用/流水线/环境端点、Artifact Digest、日志/指标/链路追踪的可观测范围或数据库只读
+目标；因此 Artifact、Build、Deployment、Environment Testing、Observability 与 Database Read-only Provider 全部为
+`NOT_CONFIGURED`，Daily、Staging 和 Production Gate 全部保持 `BLOCKED`。当前不执行 Production，
+也不把未知或未执行结果写成 `PASS`。

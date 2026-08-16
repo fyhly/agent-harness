@@ -4,4 +4,4 @@
 
 Incident 自身的复盘正文归属于对应 Work Item。
 
-当前 Phase 1 不创建具体 Postmortem。
+只有已确认的跨事故模式或长期知识存在时才创建具体 Postmortem；不得复制 Incident 正文或创建占位记录。

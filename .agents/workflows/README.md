@@ -15,9 +15,10 @@ Intake
 → LOCAL_READY
 → Commit → Push → Draft PR → required CI → Review Loop → READY_TO_MERGE
 → 人工 Merge 决定与已验证默认分支 Commit
-→ Build Once
-→ Promotion
-→ Release
+→ Build Once → 同一 Artifact Digest
+→ Daily → Staging → 本次 Production 人工批准
+→ Production → 发布后验证与稳定观察窗
+→ RELEASED | ROLLED_BACK | FAIL | BLOCKED
 ```
 
 Documentation Maintenance 贯穿所有阶段。
@@ -45,6 +46,9 @@ Documentation Maintenance 贯穿所有阶段。
 每个 Workflow 明确定义目的、输入、流程、输出、推进条件和失败状态。状态语义来自
 [策略索引](../policies/README.md)：未知、跳过和未配置都不能解释为成功。
 
-当前实现 Phase 5：Repo/Worktree、本地开发、Commit 和非 Force Push 已接线；GitHub PR、CI 与 Review
-依赖真实 `github-cli` Provider，当前 `NOT_CONFIGURED`，因此外部交付 Gate 保持 `BLOCKED`。Promotion
-和 Release 的 Artifact、Deployment、Observability 与 Production Provider 属于 Phase 6，当前不执行。
+当前实现 Phase 6 的本地协议：Promotion 和 Release 已接线 Build Once、同一 Artifact、逐级环境 Gate、
+Production 人工批准、发布后验证与回滚。GitHub `github-cli` 仍为 `NOT_CONFIGURED`，Phase 5 外部交付
+Gate 保持 `BLOCKED`；Artifact、Build、Deployment、Environment Testing、Observability 与
+Database Read-only Provider 也均为 `NOT_CONFIGURED`，Daily、Staging 和 Production Gate 均为
+`BLOCKED`。协议就绪不表示真实发布成功，当前不执行 Production，也不创建占位 Provider 适配器或
+伪造 `PASS`。
