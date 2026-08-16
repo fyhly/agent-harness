@@ -19,6 +19,6 @@
 
 ## 当前阶段
 
-当前完成 Phase 2：Agent Protocol。
+当前完成 Phase 3：系统知识与 Work Item 模型。
 
-`.agents/` 已定义 Workflow、Policy、Role、Template 与 Skill Contract；真实系统知识、Work Item、Repo、Worktree、PR/CI 和环境 Provider 仍由后续 Phase 实现。未配置的外部能力只能返回 `NOT_CONFIGURED` 或 `BLOCKED`。
+`docs/system/` 已提供可验证的系统事实结构，`work/` 已定义五类 Work Item 及其 Issue、Plan、Decision、Release 归属模型。当前没有虚构服务或示例 Work Item；Repo、Worktree、PR/CI 和环境 Provider 仍由后续 Phase 接入。
