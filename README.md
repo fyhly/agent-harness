@@ -19,6 +19,6 @@
 
 ## 当前阶段
 
-当前只完成 Phase 1：Framework Skeleton。
+当前完成 Phase 2：Agent Protocol。
 
-本阶段只固定目录结构与职责边界，不实现真实 Workflow、Skill、CI/CD 或部署能力。
+`.agents/` 已定义 Workflow、Policy、Role、Template 与 Skill Contract；真实系统知识、Work Item、Repo、Worktree、PR/CI 和环境 Provider 仍由后续 Phase 实现。未配置的外部能力只能返回 `NOT_CONFIGURED` 或 `BLOCKED`。
