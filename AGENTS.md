@@ -38,21 +38,22 @@ docs/architecture/agent-engineering-workspace.md
 当前为：
 
 ```text
-Phase 3 — 系统知识与 Work Item 模型
+Phase 4 — Multi-Repo 与本地开发闭环
 ```
 
 只允许维护：
 
-- `docs/system/` 的事实结构与维护规则；
-- `work/` 的五类 Work Item 模型；
+- `.gitignore`、`repos/` 与 `worktrees/` 的基准和 Issue 级隔离规则；
+- `.agents/skills/README.md` 与 `.agents/skills/issue-worktree/` 的创建、检查和安全清理能力；
+- Development、Delivery Safety 与本地 `LOCAL_READY` 证据接线；
 - `README.md`、`AGENTS.md` 与架构文档的阶段一致性同步。
 
 不得提前：
 
-- 根据 Repo 名称猜测服务职责、依赖或领域；
-- 创建虚构服务、依赖、领域或示例 Work Item；
-- Clone 或修改真实服务 Repo；
-- 创建真实 Worktree；
+- 在没有用户提供真实来源时 Clone Repo，或根据 Repo 名称猜测系统事实；
+- 创建业务 Work Item，或把一次性（disposable）验收 Repo 写入 `docs/system/`；
+- 直接在 `repos/` 基准视图开发，或将嵌套 Repo 作为 Submodule/Gitlink 提交；
+- 对有未提交变更（dirty）、越界或关联不一致的 Worktree 强制清理，或删除 Branch；
 - 接入 PR / MR、CI/CD 或部署 Provider；
 - 把未知事实或未配置能力标记为 PASS。
 

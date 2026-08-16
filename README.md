@@ -19,6 +19,13 @@
 
 ## 当前阶段
 
-当前完成 Phase 3：系统知识与 Work Item 模型。
+当前实现 Phase 4：Multi-Repo 与本地开发闭环。
 
-`docs/system/` 已提供可验证的系统事实结构，`work/` 已定义五类 Work Item 及其 Issue、Plan、Decision、Release 归属模型。当前没有虚构服务或示例 Work Item；Repo、Worktree、PR/CI 和环境 Provider 仍由后续 Phase 接入。
+`repos/` 定义独立 Git Repository 基准，`worktrees/` 定义 Issue 级 Branch/Worktree 隔离，
+[Issue Worktree Skill](.agents/skills/issue-worktree/SKILL.md) 提供创建、检查和安全清理能力；
+[Development Workflow](.agents/workflows/development.md) 以 Code + Tests、Troubleshooting 和开发者自审
+推进到 `LOCAL_READY`。
+
+Phase 4 只使用一次性（disposable）独立 Git Repository 验收安全与幂等行为，不 Clone 或修改正式业务 Repo，
+也不将验收夹具写入系统知识。本阶段不创建真实 PR、不接 CI，Git Delivery 和环境推进仍由后续 Phase
+接入；未配置能力不得标记为成功。
