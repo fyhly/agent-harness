@@ -1,12 +1,21 @@
-# Skills
+# 技能（Skills）
 
-定义 Agent 可复用的具体执行能力。
+Skill 定义一个具体动作如何执行。本 Phase 只定义 [Skill Contract](skill-contract.md)，不创建真实 Skill、脚本或外部集成。
 
-未来 Skill 可在自身目录包含：
+未来每个具体 Skill 使用独立目录：
 
-- `SKILL.md`
-- `scripts/`
-- `templates/`
-- `examples/`
+```text
+.agents/skills/<skill-name>/
+├── SKILL.md
+├── scripts/      # 可选
+├── templates/    # 可选
+└── examples/     # 可选
+```
 
-当前 Phase 1 不实现真实 Skill。
+## 约束
+
+1. 每个 Skill 必须遵守 Skill Contract，明确 Metadata、Input、Output、Status、Evidence 和 Safety。
+2. Script 只能位于所属具体 Skill 的 `scripts/` 内；禁止顶层 `scripts/`、`.agents/scripts/` 和共享脚本目录。
+3. Skill 只有在动作完成且有可验证证据时才能返回 `PASS`。
+4. 必需 Provider、工具、认证或端点未配置时，Skill 返回 `NOT_CONFIGURED`，调用 Workflow 或 Gate 必须保持 `BLOCKED`。
+5. 禁止用模拟结果、跳过步骤或无证据描述替代真实 Provider 成功。

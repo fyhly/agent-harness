@@ -16,7 +16,7 @@ docs/architecture/agent-engineering-workspace.md
 - `repos/`：真实服务独立 Git Repo 的基准视图。
 - `worktrees/`：Issue 级实际开发区。
 
-## Source of Truth
+## 事实来源优先级（Source of Truth）
 
 发生冲突时按以下顺序处理：
 
@@ -38,26 +38,26 @@ docs/architecture/agent-engineering-workspace.md
 当前为：
 
 ```text
-Phase 1 — Framework Skeleton
+Phase 2 — Agent Protocol
 ```
 
 只允许维护：
 
-- 最终目录骨架；
-- 最小 README；
-- 根 AGENTS.md；
-- 总体架构骨架文档。
+- `.agents/workflows/`；
+- `.agents/policies/`；
+- `.agents/roles/`；
+- `.agents/templates/`；
+- `.agents/skills/`。
+- `README.md`、`AGENTS.md` 与架构文档的阶段一致性同步。
 
 不得提前：
 
-- 实现真实 Workflow / Policy / Role / Template / Skill；
-- 写 Script；
-- 接入 CI/CD；
-- Clone 服务；
-- 创建 Work Item；
-- 创建 ADR；
-- 创建 Worktree；
-- 执行业务开发。
+- 填写虚构的 System Knowledge；
+- 创建真实 Work Item；
+- Clone 或修改真实服务 Repo；
+- 创建真实 Worktree；
+- 接入 PR / MR、CI/CD 或部署 Provider；
+- 把未配置的外部能力标记为 PASS。
 
 ## 禁止目录
 

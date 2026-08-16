@@ -75,8 +75,20 @@ agent-harness/
 
 接入环境推进和生产验证。
 
-## 5. 当前边界
+## 5. Agent 协议
 
-当前只完成 Phase 1。
+`.agents/` 按职责分为：
 
-不得提前实现后续 Phase。
+- Workflow：定义阶段、顺序和状态迁移；
+- Policy：定义强制规则与推进 Gate；
+- Role：定义职责、输入、输出和交接；
+- Template：定义研发产物结构；
+- Skill：定义具体能力的执行契约。
+
+协议只描述可验证的推进条件。依赖外部 Provider 的动作在未配置时必须返回 `NOT_CONFIGURED` 或 `BLOCKED`，不得伪造成功。
+
+## 6. 当前边界
+
+当前完成 Phase 2：Agent Protocol。
+
+System Knowledge 与 Work Item Model、真实 Repo 与 Worktree、Git Delivery、环境推进仍属于 Phase 3～6，不在当前实现范围内。
