@@ -13,11 +13,15 @@ worktrees/<work-item-id>/<issue-id>-<service>/
 
 | Work Item 类型 | 分支前缀 | 完整格式 |
 | --- | --- | --- |
-| Requirement | `feature/` | `feature/<work-item-id>-<issue-id>-<service>` |
-| Bug | `fix/` | `fix/<work-item-id>-<issue-id>-<service>` |
-| Incident | `hotfix/` | `hotfix/<work-item-id>-<issue-id>-<service>` |
-| Tech Debt | `refactor/` | `refactor/<work-item-id>-<issue-id>-<service>` |
-| Maintenance | `chore/` | `chore/<work-item-id>-<issue-id>-<service>` |
+| Requirement | `feature/` | `feature/<branch-topic>` |
+| Bug | `fix/` | `fix/<branch-topic>` |
+| Incident | `hotfix/` | `hotfix/<branch-topic>` |
+| Tech Debt | `refactor/` | `refactor/<branch-topic>` |
+| Maintenance | `chore/` | `chore/<branch-topic>` |
+
+`branch-topic` 必须来自 Issue 中确认的小写 kebab-case 业务含义，例如 `export-storyboard` 或
+`retry-sandbox-start`。Work Item ID、Issue ID 和 Service ID 继续决定 Worktree 路径与归属，但不进入 Branch
+名；同一 Service 的并行 Issue 必须使用不同主题。
 
 ## 操作规则
 

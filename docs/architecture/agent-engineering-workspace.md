@@ -55,9 +55,9 @@ agent-harness/
 从已验证 `master` 创建自己的长期业务分支，在该分支保存 `services.yaml` 映射和对应 Deployment Runbook；
 `repos/` 仍是被忽略的本地物化结果，不进入任何外层 Branch。
 
-新业务分支推荐使用 `business/<business-id>`；用户已明确确认的既有非 `master` 分支可以保留。通用规则在
-独立的 `master` 基线分支上审阅并人工合入 `master`，业务分支再定期合入 `master` 更新。业务配置不得随
-业务分支整体反向合入 `master`。
+业务分支固定使用 `feature/<business-id>`，`business-id` 为小写 kebab-case 业务含义。通用规则在独立的
+`master` 基线分支上审阅并人工合入 `master`，业务分支再定期合入 `master` 更新。业务配置不得随业务
+分支整体反向合入 `master`。
 
 ## 4. Agent 协议
 
@@ -105,7 +105,8 @@ Runbook 路径固定为 `docs/runbooks/<service>-deployment.md`。接入只允�
 接入 `BLOCKED`，不创建占位 Runbook，也不执行构建、测试、PR 或部署。
 
 实际开发按 `worktrees/<work-item-id>/<issue-id>-<service>/` 隔离。同一 Work Item、同一 Service
-允许多个 Issue，各自使用类型映射的 Branch 和独立 Worktree。创建、检查和安全清理由
+允许多个 Issue，各自使用 `<type>/<branch-topic>` Branch 和独立 Worktree；`branch-topic` 是 Issue
+中确认的小写 kebab-case 业务含义，不包含 Work Item、Issue 或 Service ID。创建、检查和安全清理由
 [Issue Worktree Skill](../../.agents/skills/issue-worktree/SKILL.md) 完成；操作必须幂等，拒绝路径或
 符号链接越界，有未提交变更（dirty）的 Worktree 默认不得清理，且不使用 `--force` 或删除 Branch。
 

@@ -6,9 +6,9 @@
 或 Release 已成功；这些状态必须在每次任务中用当前 Evidence 验证。
 
 `master` 只维护通用 Agent Harness，`docs/system/services.yaml` 必须保持 `services: {}`，且不得包含具体
-Service Deployment Runbook。项目接入只发生在从已验证 `master` 创建并由用户确认的业务分支；新分支
-推荐命名为 `business/<business-id>`，已经由用户明确确认的非 `master` 业务分支可以继续使用。通用规则
-通过单独的 `master` 基线分支交付，再由各业务分支合入；不得把业务分支整体合回 `master`。
+Service Deployment Runbook。项目接入只发生在从已验证 `master` 创建的 `feature/<business-id>` 业务分支，
+`business-id` 使用小写 kebab-case。通用规则通过单独的 `master` 基线分支交付，再由各业务分支合入；
+不得把业务分支整体合回 `master`。
 
 始终从包含本文件的 Agent Harness Git 根目录启动 Codex。不要把 `repos/<service>/` 或
 `worktrees/...` 单独作为 Codex 项目根；否则外层指令不一定进入当前 Instruction Chain。
@@ -36,9 +36,9 @@ Service Deployment Runbook。项目接入只发生在从已验证 `master` 创�
 [`Repository Onboarding`](.agents/workflows/repository-onboarding.md)，不进入 Intake，也不创建 Work Item、
 Issue、Plan 或 Release。
 
-若当前位于 `master`，先从当前已验证的远程 `master` 创建或切换到用户确认的业务分支；业务身份不明确时
-返回 `ASK_HUMAN`，不得用 Service ID 猜测。Repository Onboarding Skill 必须拒绝在 `master` 执行
-`onboard`，并拒绝 `master` 上非空的 Service 配置。
+若当前不在匹配 `feature/<business-id>` 的业务分支，先从当前已验证的远程 `master` 创建或切换到用户确认
+的业务分支；业务身份不明确时返回 `ASK_HUMAN`，不得用 Service ID 猜测。Repository Onboarding Skill
+必须拒绝在其他分支执行 `onboard`，并拒绝其他分支上的非空 Service 配置。
 
 接入以 [`docs/system/services.yaml`](docs/system/services.yaml) 为唯一项目配置：先登记用户确认的
 `<service>: <repository>`，再由
@@ -160,6 +160,8 @@ Intake
 
 - 固定隔离单位为 `Work Item → Issue → Plan → Branch → Worktree → PR`；实际开发只在
   `worktrees/<work-item-id>/<issue-id>-<service>/` 中进行。
+- Service 开发 Branch 固定为 `<type>/<branch-topic>`；类型由 Work Item 映射，`branch-topic` 来自 Issue
+  中确认的小写 kebab-case 业务含义。Work Item ID、Issue ID 和 Service ID 不进入 Branch 名。
 - Worktree 创建、检查和清理使用
   [`issue-worktree`](.agents/skills/issue-worktree/SKILL.md)；Commit 与非 Force Push 使用
   [`git-delivery`](.agents/skills/git-delivery/SKILL.md)；GitHub PR、CI 和 Review 使用

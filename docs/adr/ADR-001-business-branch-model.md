@@ -18,7 +18,7 @@ Git 忽略的本地物化目录，不需要通过 Branch 保存。
 
 1. `master` 只保存通用规则，`services.yaml` 固定为 `services: {}`，不保存具体 Service Runbook。
 2. 每个业务从已验证 `master` 创建长期业务分支，在分支内保存本业务的 Service 映射和 Runbook。
-3. 新分支推荐命名为 `business/<business-id>`；用户已确认的既有非 `master` 业务分支可以继续使用。
+3. 业务分支固定命名为 `feature/<business-id>`，其中 `business-id` 使用小写 kebab-case。
 4. Repository Onboarding 在 `master` 拒绝 `onboard` 和非空 Service 配置，不自动猜测或创建业务分支。
 5. 通用规则通过独立的 `master` 基线分支人工合入；业务分支定期合入 `master`，不得整体反向合入。
 
@@ -59,7 +59,7 @@ Git 忽略的本地物化目录，不需要通过 Branch 保存。
 
 ## 引用
 
-- 证据：`2026-08-17 用户确认“按业务分支模型实施”`
+- 证据：`2026-08-17 用户确认“按业务分支模型实施”及“业务接入分支以 feature 开头”`
 - 相关决定、方案征求意见稿（RFC）、问题单或方案：`NONE`
 - 取代：`NONE`
 - 被取代于：`NONE`
