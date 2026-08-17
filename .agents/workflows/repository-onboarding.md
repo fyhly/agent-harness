@@ -87,6 +87,19 @@ services:
 4. 部署后验证；
 5. 回滚与人工边界。
 
+环境域名必须按以下顺序只读发现，不得用 Service ID 猜测应用名或域名：
+
+```text
+项目内部署文件或用户确认的应用名
+→ Aone 应用环境映射
+→ Normandy app-env 与 uni-connect
+→ Normandy domain、VIP、证书记录补查
+```
+
+按 Daily、Staging、Production 记录所有状态成功的域名绑定及 Evidence 来源。VIP 查询为空不能单独证明没有
+域名；只有上述适用来源均无记录时才写 `NOT_CONFIGURED`，不得创建占位域名。依赖域名的 Health 或 Smoke
+验证保持 `BLOCKED`，直到该环境出现真实域名或另有已验证 Endpoint。
+
 不运行这些命令，不安装依赖，不执行构建、测试、PR 或部署。若 Evidence 不能支持完整部署方式，不创建
 或补写占位 Runbook，整体 Onboarding 返回 `BLOCKED`；已有文件保持原状。
 
