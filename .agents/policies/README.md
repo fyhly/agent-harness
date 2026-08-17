@@ -13,10 +13,12 @@
 | [Provider Status](provider-status.md) | 外部能力的真实状态和证据要求 |
 | [Delivery Safety](delivery-safety.md) | 分支、测试、Artifact、发布和回滚的安全底线 |
 | [Human Decision](human-decision.md) | Agent 自主决策与必须询问用户的边界 |
+| [Subagent Coordination](subagent-coordination.md) | Subagent 分派、隔离、结果验收和失败回收边界 |
 
 ## 应用顺序
 
-1. 先应用 [Delivery Safety](delivery-safety.md) 和 [Human Decision](human-decision.md)。
+1. 先应用 [Delivery Safety](delivery-safety.md)、[Human Decision](human-decision.md)；需要分派时再应用
+   [Subagent Coordination](subagent-coordination.md)。
 2. 进入工作前检查 [Definition of Ready](definition-of-ready.md)。
 3. 涉及外部能力时检查 [Provider Status](provider-status.md)。
 4. 环境推进时逐级检查 [Environment Gates](environment-gates.md)。

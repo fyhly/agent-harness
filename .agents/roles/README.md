@@ -22,3 +22,5 @@
 3. 产品行为、范围、破坏性变更、核心数据模型、服务边界、关键基础设施或生产风险需要决策时，返回 `ASK_HUMAN`。
 4. 外部能力未配置时保留 `NOT_CONFIGURED` 证据，并将依赖该能力的推进状态置为 `BLOCKED`。
 5. 审查者（Reviewer）必须独立于变更作者；没有独立审查时不得自我批准。
+6. 使用独立 Agent 承担角色时必须遵守
+   [Subagent Coordination](../policies/subagent-coordination.md)；角色定义本身不授权启动 Subagent。
