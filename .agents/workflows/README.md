@@ -5,6 +5,19 @@
 
 ## 工作流总览
 
+纯 Repository 接入是独立的 Workspace 基础操作：
+
+```text
+用户确认 Service + Repository
+→ services.yaml
+→ Repository Onboarding
+→ repos/<service>
+→ docs/runbooks/<service>-deployment.md
+→ PASS | BLOCKED
+```
+
+它不创建 Work Item，也不进入开发或发布链。其他实施任务仍使用下方主流程：
+
 ```text
 Intake
 → Requirement | Bug | Incident | Tech Debt | Maintenance
@@ -27,6 +40,7 @@ Documentation Maintenance 贯穿所有阶段。
 
 | Workflow | 职责 |
 | --- | --- |
+| [Repository Onboarding](repository-onboarding.md) | 按极简 Service 配置同步已有 Repository，并生成有 Evidence 的部署 Runbook |
 | [Intake](intake.md) | 将请求唯一归类为五类 Work Item 之一 |
 | [Requirement](requirement.md) | 新需求或新能力的澄清、拆分和验收 |
 | [Bug](bug.md) | 以证据、复现、根因和回归测试修复普通缺陷 |
@@ -46,8 +60,8 @@ Documentation Maintenance 贯穿所有阶段。
 每个 Workflow 明确定义目的、输入、流程、输出、推进条件和失败状态。状态语义来自
 [策略索引](../policies/README.md)：未知、跳过和未配置都不能解释为成功。
 
-当前实现 Phase 6 的本地协议：Promotion 和 Release 已接线 Build Once、同一 Artifact、逐级环境 Gate、
-Production 人工批准、发布后验证与回滚。GitHub `github-cli` 仍为 `NOT_CONFIGURED`，Phase 5 外部交付
+Promotion 和 Release 已接线 Build Once、同一 Artifact、逐级环境 Gate、Production 人工批准、发布后
+验证与回滚。GitHub `github-cli` 仍为 `NOT_CONFIGURED`，GitHub 外部交付
 Gate 保持 `BLOCKED`；Artifact、Build、Deployment、Environment Testing、Observability 与
 Database Read-only Provider 也均为 `NOT_CONFIGURED`，Daily、Staging 和 Production Gate 均为
 `BLOCKED`。协议就绪不表示真实发布成功，当前不执行 Production，也不创建占位 Provider 适配器或

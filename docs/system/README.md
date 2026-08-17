@@ -1,115 +1,87 @@
 # 系统知识（System Knowledge）
 
-`docs/system/` 是系统事实的正式来源（Source of Truth），只记录可由证据（Evidence）支持的服务、依赖、环境和领域事实。仓库名称、目录名称和 Agent 推断均不能单独作为系统事实。
-
-当前状态：
-
-- `services.yaml` 与 `dependencies.yaml` 没有已确认记录；空列表不表示真实系统不存在服务或依赖。
-- 环境推进顺序仅确认为 `Local → Daily → Staging → Production`。
-- 环境 Provider 与 endpoint 尚未配置。
-- `domains/` 尚无已确认领域文件。
+`docs/system/` 保存项目接入配置，以及有 Evidence 的依赖、环境和领域事实。Repository 名称、目录名称和
+Agent 推断不能单独证明职责、依赖、领域或部署能力。
 
 ## 文件职责
 
-| 文件 | 正式事实范围 |
+| 文件 | 正式范围 |
 | --- | --- |
-| `services.yaml` | 服务身份、Repository、职责和领域引用 |
-| `dependencies.yaml` | 已确认的服务间依赖及方向 |
+| `services.yaml` | 驱动 `repos/` 同步的极简 Service ID → Repository 配置 |
+| `dependencies.yaml` | 已确认的 Service 间依赖及方向 |
 | `environments.yaml` | 环境顺序、Provider 状态和 endpoint |
-| `domains/<domain-id>.md` | 单一业务领域的边界、职责和服务引用 |
+| `domains/<domain-id>.md` | 单一业务领域的边界、职责和 Service 引用 |
 
-三个 YAML 文件均使用 `schema_version: 1`。Schema 由本文定义，不依赖外部 Schema 文件、生成器或校验脚本。
+三个 YAML 文件均使用 `schema_version: 1`。不新增 `projects.yaml`、`deployments.yaml` 或重复项目注册表。
 
-## 证据（Evidence）契约
+## `services.yaml`
 
-YAML 文件的顶层 `evidence` 是本文件内的证据目录。每条证据包含：
+顶层只允许 `schema_version` 和 `services`：
 
-| 字段 | 类型 | 规则 |
-| --- | --- | --- |
-| `id` | string | 文件内唯一、稳定；供记录的 `evidence_refs` 引用 |
-| `source_type` | string | `DOCUMENT`、`CODE`、`PROVIDER` 或 `HUMAN_CONFIRMATION` |
-| `reference` | string | 可复查的文件路径、带版本引用、Provider 结果引用或决策记录 |
-| `locator` | string | 精确到章节、符号、Commit、查询或结果标识 |
-| `claim` | string | 该证据直接支持的事实，不扩大解释范围 |
-| `observed_at` | string，可选 | 易变化来源的 ISO 8601 观察时间；静态版本化来源可省略 |
+```yaml
+schema_version: 1
+services:
+  order-service: git@example.com:team/order-service.git
+```
 
-每个事实记录的 `evidence_refs` 必须非空，并且全部解析到同一文件的 `evidence[].id`。证据必须直接支持记录存在及其中所有非 `UNKNOWN` 事实；不得包含 Token、密码、私钥或其他秘密。推断、待办和未执行的命令不是证据。
+`services` 是 mapping：key 为唯一的小写 kebab-case Service ID，value 为用户确认且可验证的 Git
+Repository 来源。不得保存内联 Token、密码、私钥或其他秘密。同一 Repository 不得映射到多个 Service ID。
 
-## 字段契约
+以下值不进入配置：
 
-### `services.yaml`
+| 值 | 固定来源 |
+| --- | --- |
+| 本地路径 | `repos/<service>/` |
+| 默认分支 | Git Remote HEAD |
+| 当前 Commit | 目标 Repository 的当前 Git Evidence |
+| 部署 Runbook | `docs/runbooks/<service>-deployment.md` |
 
-顶层字段为 `schema_version`、`evidence` 和 `services`。`services` 中每条记录使用：
+只通过 [Repository Onboarding Workflow](../../.agents/workflows/repository-onboarding.md) 新增、核对或同步
+Service 配置。配置写入表示期望接入状态，不等于 Clone、构建、测试或部署已经成功。
 
-| 字段 | 类型 | 规则 |
-| --- | --- | --- |
-| `id` | string | 已确认且唯一的服务标识；其他文件只引用该值 |
-| `name` | string 或 `UNKNOWN` | 已确认显示名称；不得由 Repository 名称推断 |
-| `repository` | string 或 `UNKNOWN` | 已验证的 Workspace 相对路径或远端 Repository 引用 |
-| `responsibilities` | string[] 或 `UNKNOWN` | 有证据的服务职责，不写推测内容 |
-| `domain_refs` | string[] 或 `UNKNOWN` | `domains/<domain-id>.md` 的相对路径 |
-| `evidence_refs` | string[] | 非空证据引用 |
+## Evidence 契约
 
-没有足以确认服务身份的证据时，不创建占位服务记录。
+`dependencies.yaml` 与 `environments.yaml` 的顶层 `evidence` 是各自文件内的证据目录。每条证据包含：
 
-### `dependencies.yaml`
+| 字段 | 规则 |
+| --- | --- |
+| `id` | 文件内唯一、稳定，供 `evidence_refs` 引用 |
+| `source_type` | `DOCUMENT`、`CODE`、`PROVIDER` 或 `HUMAN_CONFIRMATION` |
+| `reference` | 可复查的文件、版本、Provider 结果或决策记录 |
+| `locator` | 精确章节、符号、Commit、查询或结果标识 |
+| `claim` | 证据直接支持的事实，不扩大解释范围 |
+| `observed_at` | 易变化来源的 ISO 8601 观察时间；静态来源可省略 |
 
-顶层字段为 `schema_version`、`evidence` 和 `dependencies`。`dependencies` 中每条记录使用：
+证据不得包含秘密。推断、待办和未执行的命令不是 Evidence。
 
-| 字段 | 类型 | 规则 |
-| --- | --- | --- |
-| `id` | string | 文件内唯一、稳定的依赖标识 |
-| `source_service` | string | 依赖方，必须引用 `services[].id` |
-| `target_service` | string | 被依赖方，必须引用 `services[].id` |
-| `kind` | string 或 `UNKNOWN` | 已验证的调用、事件、数据或其他机制分类 |
-| `description` | string 或 `UNKNOWN` | 依赖事实的精确说明 |
-| `evidence_refs` | string[] | 非空证据引用 |
+## `dependencies.yaml`
 
-方向固定解释为 `source_service` 依赖 `target_service`。只有确认依赖存在且两端服务都可解析时才创建记录。
+顶层字段为 `schema_version`、`evidence` 和 `dependencies`。每条依赖包含：
 
-### `environments.yaml`
+| 字段 | 规则 |
+| --- | --- |
+| `id` | 文件内唯一、稳定的依赖标识 |
+| `source_service` | 依赖方，必须引用 `services.yaml` 的 mapping key |
+| `target_service` | 被依赖方，必须引用 `services.yaml` 的 mapping key |
+| `kind` | 已验证的调用、事件、数据或其他机制分类；未知写 `UNKNOWN` |
+| `description` | 依赖事实的精确说明；未知写 `UNKNOWN` |
+| `evidence_refs` | 非空且全部解析到本文件的 `evidence[].id` |
 
-顶层字段为 `schema_version`、`evidence` 和 `environments`；`environments` 的数组顺序就是唯一推进顺序。每条记录使用：
+方向固定为 `source_service` 依赖 `target_service`。只有两端都已配置且 Evidence 能确认关系时才创建记录。
 
-| 字段 | 类型 | 规则 |
-| --- | --- | --- |
-| `id` | string | 稳定环境标识 |
-| `name` | string | 已确认环境名称 |
-| `provider_status` | string | `CONFIGURED`、`NOT_CONFIGURED` 或 `BLOCKED` |
-| `provider` | string、`UNKNOWN` 或 null | `NOT_CONFIGURED` 时必须为 null |
-| `endpoint` | string、`UNKNOWN` 或 null | `NOT_CONFIGURED` 时必须为 null；不得保存凭证 |
-| `evidence_refs` | string[] | 非空证据引用 |
+## `environments.yaml`
 
-`BLOCKED` 表示能力已知存在，但受权限、凭据、网络、配额或 Provider 故障阻塞；其证据必须同时说明阻塞
-原因和恢复条件。`CONFIGURED` 只表示当前动作所需能力已确认可用，不等于动作 `PASS`；缺少或未验证
-必要配置时仍使用 `NOT_CONFIGURED`。
+顶层字段为 `schema_version`、`evidence` 和 `environments`；数组顺序是唯一推进顺序。每条记录包含 `id`、
+`name`、`provider_status`、`provider`、`endpoint` 和非空 `evidence_refs`。
 
-环境增加、删除、重命名或重排会改变已确认架构，必须先取得人工决策。
+`provider_status` 只能是 `CONFIGURED`、`NOT_CONFIGURED` 或 `BLOCKED`。`NOT_CONFIGURED` 时 provider 与
+endpoint 必须为 null；`CONFIGURED` 只表示允许尝试动作，不代表动作 `PASS`。环境增加、删除、重命名或
+重排会改变架构，必须先取得人工决定。
 
-领域文件字段和格式见 [`domains/README.md`](domains/README.md)。
+## 引用与维护
 
-## `UNKNOWN`、null 与空列表
-
-- `UNKNOWN` 表示字段适用且对应事实可能存在，但当前证据不足；必须使用字面量 `UNKNOWN`，不得用猜测值替代。
-- null 表示字段按契约当前没有值，不等同于未知。当前环境的 `provider` 和 `endpoint` 因 `NOT_CONFIGURED` 使用 null。
-- 顶层空列表表示注册表当前有零条证据支持的记录，不宣称真实世界不存在对应对象。
-- 已有记录中的空列表表示已确认没有成员；若集合尚未确认，使用 `UNKNOWN`。
-- 标识、依赖两端和证据引用不能使用 `UNKNOWN` 或 null；不足以确认时不创建该记录。
-
-## 引用一致性
-
-每次修改必须同时满足：
-
-1. 同一注册表内的 `id` 唯一，所有 `evidence_refs` 可解析。
-2. `dependencies` 的两端都存在于 `services.yaml`，不得用显示名称代替服务 ID。
-3. `services[].domain_refs` 指向已存在领域文件，并与领域文件的服务引用双向一致。
-4. 环境顺序严格为 `Local → Daily → Staging → Production`；未配置的 Provider 和 endpoint 不得写成 `PASS`、`CONFIGURED` 或虚构值。
-5. Repository、Work Item 和长期文档引用服务时使用 `services[].id`；目标缺失时保留 `UNKNOWN` 或停止发布相关事实。
-
-## 维护流程
-
-1. 将新信息路由到已有正式事实来源，避免创建重复文档。
-2. 找到可复查证据；与现有事实冲突时停止并 `ASK_HUMAN`，不静默覆盖。
-3. 只更新证据能支持的最小事实；未确认字段按上述规则写 `UNKNOWN` 或 null。
-4. 检查证据、服务、依赖、领域和环境的引用一致性。
-5. 解析全部 YAML 并复核 diff；确认无秘密、无推断事实后再交付变更。
+1. `services` key 唯一，Repository 来源无重复且不含秘密。
+2. `dependencies` 两端和领域文件中的 Service 引用都必须解析到 `services` mapping key。
+3. 环境顺序固定为 `Local → Daily → Staging → Production`；未配置 Provider 不得写成 `PASS`。
+4. 新 Evidence 与现有事实冲突时停止并 `ASK_HUMAN`，不静默覆盖。
+5. 修改后解析全部 YAML、检查引用与 diff；空 mapping 或空列表只表示当前无已登记事实。
