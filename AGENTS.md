@@ -170,6 +170,8 @@ Intake
   [`issue-worktree`](.agents/skills/issue-worktree/SKILL.md)；Commit 与非 Force Push 使用
   [`git-delivery`](.agents/skills/git-delivery/SKILL.md)；GitHub PR、CI 和 Review 使用
   [`github-delivery`](.agents/skills/github-delivery/SKILL.md)。
+- 任务产物通过适用本地检查后，默认自动完成精确 Commit、非 Force Push，并创建或复用唯一 Code Review；
+  不要求用户逐步催促。Merge 不属于自动提交，仍需要当前任务中的明确人工决定。
 - 不直接修改或 Push 默认分支，不 Force Push，不覆盖历史，不跨 Issue 混入无关修改，不删除或弱化测试来
   制造成功。
 - `LOCAL_READY` 只表示本地实现、测试和开发者自审完成；`READY_TO_MERGE` 只表示当前 SHA 的交付 Gate
