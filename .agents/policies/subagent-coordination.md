@@ -2,102 +2,103 @@
 
 ## 目的
 
-定义父 Agent 何时可以分派 Subagent、如何隔离写入、验收结果和处理失败。角色（Role）描述职责，
-不自动要求启动独立 Agent；分派、计划或状态消息本身不是任务交付物。
+允许父 Agent 自主使用内置 Subagent、Claude Code 和 Qoder CLI，提高执行效率、扩大分析与 Review 覆盖面，
+并把大量上下文工作移出父 Agent 以节省 Token。Role 只描述职责，不固定由哪个 Agent 或 Provider 承担。
 
-## 启动条件
+## 自主判断
 
-默认不启动 Subagent。只有满足以下任一条件时才允许分派：
+父 Agent 无需逐次询问用户，可以自行决定：
 
-1. 用户当前请求明确要求 Subagent、委派、并行或多 Agent；
-2. 适用 Workflow 明确要求独立执行者，例如独立 Reviewer，且目标、输入和隔离边界已经确定。
+- 是否使用 Subagent，以及使用几个；
+- 选择内置 Subagent、Claude Code、Qoder CLI 或组合使用；
+- 让它承担哪个 Role、读取哪些上下文、返回什么结果；
+- 独立任务并行、依赖任务串行；
+- 是否使用独立 Git Worktree 进行写入。
 
-每个任务必须具体、有界，并能独立产出可验证结果。只读任务可以并行；写任务只有在写入目标不重叠或使用
-独立 Git Worktree 时才能并行。不得为普通顺序步骤、模糊探索或缩短汇报时间而启动 Subagent。
+不要建立固定的 Provider/Role 映射。Agent 应根据任务复杂度、上下文规模、Provider 当前状态、可用工具、
+结果独立性和成本自行判断；用户明确禁止或限制时服从用户。
 
-## 禁止分派
+## 适合使用的情况
 
-以下情况不得启动或继续 Subagent：
+- 多个互不依赖的代码、文档或 Provider 查询可以并行；
+- 需要独立 Planner、实现者、测试者或 Reviewer；
+- 需要阅读大量文件、日志或 Diff，但父 Agent 只需要结构化结论；
+- 一个 Agent 可专注实现，另一个可同时检查风险、测试或文档一致性；
+- 任务可交付明确产物或 Finding，父 Agent 能够独立验收。
 
-- 目标、Service、Repository、Work Item、Issue、Branch 或允许范围不明确；
-- 任务需要尚未取得的产品、架构、破坏性、Merge、Production 或其他人工决定；
-- 两个写入者会同时修改同一文件、Branch、Worktree、Provider 对象或外部状态；
-- 分派会绕过 Intake、Plan、Policy、Gate、权限、Skill 输入验证或当前用户限制；
-- 父 Agent 试图把最终范围决定、Source of Truth 选择、Gate 判定或结果验收外包给 Subagent。
+简单顺序动作、目标不明确、无法隔离写入或结果无法验证时，父 Agent 直接完成通常更高效。
 
-## 任务包
+## 最小任务说明
 
-父 Agent 启动 Subagent 前必须提供以下任务包；缺项时不分派：
+任务说明格式由父 Agent 自行决定，不要求固定 Schema。至少让执行者知道：
 
-```yaml
-task_id: <当前会话内唯一标识>
-role: <Analyst|Architect|Planner|Developer|Debugger|Tester|Reviewer|Documenter>
-objective: <一个可验证结果>
-inputs:
-  - <文件、Commit、Issue、Plan、Evidence 或 Provider 目标>
-scope:
-  read:
-    - <允许读取的路径或对象>
-  write:
-    - <允许修改的精确路径或 NONE>
-  forbidden:
-    - <禁止动作或目标>
-deliverables:
-  - <文件、报告、测试或结构化结论>
-validation:
-  - <必须执行或检查的最小验证>
-dependencies:
-  - <前置任务或 NONE>
-stop_conditions:
-  - <冲突、缺失输入、需要决定或安全边界>
+```text
+目标：要得到什么可验证结果
+上下文：必要文件、Issue、Plan、Commit、Diff 或 Evidence
+范围：允许读取和修改什么，明确不能做什么
+输出：文件、测试结果、Finding、建议或状态
+停止条件：何时 BLOCKED、ASK_HUMAN 或停止扩大范围
 ```
 
-输入必须引用当前版本；代码任务至少绑定 Repository、Branch 或 Commit、Issue、Plan 和目标 Worktree。
-敏感信息不得进入任务包。父 Agent 不得把预期 Review 结论、隐藏答案或未验证推断当成输入。
+只传完成任务所需的最小上下文，不复制整段会话或无关文件。对独立 Review 不提供预期结论，避免让 Reviewer
+迎合父 Agent。
 
-## 写入隔离
+## 内置 Subagent
 
-- Subagent 默认只读；`scope.write` 未明确列出的路径或外部对象一律禁止修改。
-- Service 实现只写对应 Issue Worktree；Agent Harness 通用规则维护使用独立外层 Git Worktree。
-- 同一精确文件、Branch、Worktree 或 Provider 对象同一时间最多一个写入者；并行数量不设固定值，受此
-  单写者规则、任务依赖和当前 Runtime 能力限制。
-- Subagent 不得切换、清理、Reset、覆盖或提交另一个会话正在使用的工作区；发现目标变化立即停止并
-  返回 `BLOCKED`。
-- Commit、Push、PR、外部写动作和清理必须在任务包中明确授权，并继续遵守对应 Skill、Policy 和人工边界。
+优先用于当前运行时可以直接分派的有界任务。父 Agent 可并行分派互不依赖的只读分析，或把不同写任务放入
+不同 Worktree。Subagent 完成后，父 Agent 检查实际文件、Diff、测试和 Evidence；状态消息本身不算交付。
 
-## 结果包与验收
+## Claude Code
 
-Subagent 必须返回：
+先检查：
 
-```yaml
-status: <PASS|FAIL|BLOCKED|NOT_CONFIGURED|ASK_HUMAN>
-summary: <已验证事实>
-changed_targets: <实际修改目标或空列表>
-evidence: <文件、Diff、命令、测试或 Provider Evidence>
-validation: <执行过的检查及结果>
-findings: <发现或空列表>
-risks: <剩余风险或 NONE>
-next_action: <一个有边界的动作或 NONE>
+```bash
+claude --version
+claude auth status
 ```
 
-父 Agent 必须读取实际文件、Diff、Git/Provider 状态和必要验证证据后才能接受结果。Subagent 的 `PASS`、
-计划、状态消息或“已完成”声明不能替代真实产物，也不能自动通过 Workflow、DoR、DoD、Review 或环境 Gate。
+非交互调用：
 
-## 独立 Review
+```bash
+claude -p --output-format json "<任务说明>"
+```
 
-- Reviewer 必须独立于变更作者，不能审查自己编写或实质修改的内容，也不直接修复审查发现。
-- Review 任务绑定最新完整 Diff、当前 Head SHA、Issue、Plan、验证 Evidence 和适用 Policy；输入变化后旧结论
-  失效。
-- 父 Agent 不向 Reviewer 泄露预期结论；Reviewer 返回可定位 Finding 和
-  `APPROVED | CHANGES_REQUESTED | BLOCKED`。
-- 没有独立 Reviewer 时 Review Gate 为 `BLOCKED`，不得通过重复自审或启动同一作者的新身份替代。
+需要控制工具、权限、模型、输出长度或会话时，由父 Agent 根据当前任务选择 `--tools`、
+`--permission-mode`、`--model`、`--max-output-tokens`、`--no-session-persistence` 等参数。代码写入应从独立
+Worktree 启动，不在其他会话正在使用的目录运行。
 
-## 失败、取消与完成
+## Qoder CLI
 
-- Subagent 遇到范围冲突、并发写入、输入过期、缺少权限或需要人工决定时立即停止，保留现状并报告已观察
-  到的副作用；不得猜测、盲目重试或扩大范围。
-- 父 Agent 取消任务时要求在安全边界停止，并检查实际写入、进程、Worktree 和外部动作；不得只记录
-  `CANCELLED` 就假设没有副作用。
-- 同一根因连续三次主要有效尝试仍未解决时按 [Human Decision](human-decision.md) 返回 `ASK_HUMAN`。
-- 只有父 Agent 验证全部必需产物、Evidence、测试和适用 Gate，且没有未收口写入者或阻塞任务时，才能向
-  用户声明完成。
+先检查：
+
+```bash
+qodercli --version
+qodercli status
+```
+
+非交互调用：
+
+```bash
+qodercli -p --output-format json "<任务说明>"
+```
+
+需要控制工具、权限、模型、输出长度、Agent 或 Worktree 时，由父 Agent 根据当前任务选择 `--tools`、
+`--permission-mode`、`--model`、`--max-output-tokens`、`--agent`、`--agents`、`--worktree` 等参数。
+不得因为某个 Provider 失败就静默换 Provider；先保留失败证据，再决定重试、切换或停止。
+
+## 写入与安全
+
+- 同一文件、Branch、Worktree 或 Provider 对象同时只允许一个写入者；并行写入必须使用不重叠目标或独立
+  Worktree。
+- 不切换、清理、Reset、覆盖或提交其他会话正在使用的工作区；发现目标变化立即停止并检查实际状态。
+- Commit、Push、PR、Merge、外部写动作、破坏性操作和 Production 继续遵守对应 Skill、Policy 和人工边界。
+- Agent 输出不能自动成为事实。父 Agent 必须核对实际文件、Git/Provider 状态、测试、Evidence 和适用 Gate。
+- Reviewer 必须独立于变更作者；没有独立 Reviewer 时不能用重复自审伪造批准。
+
+## 失败与完成
+
+Agent 遇到范围冲突、输入过期、并发写入、权限不足或需要人工决定时，保留现状并报告 `BLOCKED`、
+`NOT_CONFIGURED` 或 `ASK_HUMAN`。不要盲目重启 Agent，也不要把计划、运行状态或“已完成”声明当成真实产物。
+
+只有父 Agent 验证必需产物、Diff、测试和 Evidence，并确认没有未收口写入者或阻塞任务时，才能向用户声明
+完成。
