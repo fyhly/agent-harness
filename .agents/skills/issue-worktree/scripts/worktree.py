@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Tuple
 WORK_ITEM_RE = re.compile(r"^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$")
 ISSUE_RE = re.compile(r"^ISSUE-[0-9]{3,}$")
 SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+BRANCH_TOPIC_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 BRANCH_TYPES = {
     "REQ": "feature",
     "BUG": "fix",
@@ -173,6 +174,7 @@ def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str]:
     validate_identifier(args.work_item, WORK_ITEM_RE, "work_item")
     validate_identifier(args.issue, ISSUE_RE, "issue")
     validate_identifier(args.service, SERVICE_RE, "service")
+    validate_identifier(args.branch_topic, BRANCH_TOPIC_RE, "branch_topic")
 
     raw_root = Path(args.workspace_root)
     if ".." in raw_root.parts:
@@ -224,11 +226,9 @@ def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str]:
             "移除路径碰撞后重试",
         )
 
-    branch = "{}/{}-{}-{}".format(
+    branch = "{}/{}".format(
         BRANCH_TYPES[args.work_item.split("-", 1)[0]],
-        args.work_item,
-        args.issue,
-        args.service,
+        args.branch_topic,
     )
     return root, repo, target, branch
 
@@ -610,6 +610,7 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument("--work-item", required=True)
     parser.add_argument("--issue", required=True)
     parser.add_argument("--service", required=True)
+    parser.add_argument("--branch-topic", required=True)
     return parser.parse_args(argv)
 
 

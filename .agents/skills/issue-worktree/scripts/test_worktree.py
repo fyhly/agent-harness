@@ -66,6 +66,7 @@ class WorktreeSkillTest(unittest.TestCase):
         work_item: str = "REQ-001",
         issue: str = "ISSUE-001",
         service: str = "tiny-service",
+        branch_topic: str = "deliver-story",
         env: dict = None,
     ) -> dict:
         proc = subprocess.run(
@@ -81,6 +82,8 @@ class WorktreeSkillTest(unittest.TestCase):
                 issue,
                 "--service",
                 service,
+                "--branch-topic",
+                branch_topic,
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -98,7 +101,7 @@ class WorktreeSkillTest(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [
                 pool.submit(self.invoke, "create", issue="ISSUE-001"),
-                pool.submit(self.invoke, "create", issue="ISSUE-002"),
+                pool.submit(self.invoke, "create", issue="ISSUE-002", branch_topic="deliver-story-async"),
             ]
             created = [future.result() for future in futures]
         self.assertEqual([item["status"] for item in created], ["PASS", "PASS"])
@@ -160,9 +163,12 @@ class WorktreeSkillTest(unittest.TestCase):
             sum("worktree list" in item["source"] for item in cleaned["evidence"]),
             2,
         )
-        self.git(self.repo, "show-ref", "--verify", "refs/heads/feature/REQ-001-ISSUE-001-tiny-service")
+        self.git(self.repo, "show-ref", "--verify", "refs/heads/feature/deliver-story")
         self.assertEqual(self.invoke("cleanup")["changed_targets"], [])
-        self.assertEqual(self.invoke("cleanup", issue="ISSUE-002")["status"], "PASS")
+        self.assertEqual(
+            self.invoke("cleanup", issue="ISSUE-002", branch_topic="deliver-story-async")["status"],
+            "PASS",
+        )
 
     def test_invalid_identifiers_and_symlink_escape_are_blocked(self) -> None:
         invalid = [
@@ -172,6 +178,8 @@ class WorktreeSkillTest(unittest.TestCase):
             {"issue": "issue-001"},
             {"service": "Tiny_Service"},
             {"service": "../tiny-service"},
+            {"branch_topic": "Retry_Sandbox"},
+            {"branch_topic": "../retry-sandbox"},
         ]
         for fields in invalid:
             with self.subTest(fields=fields):
@@ -200,11 +208,14 @@ class WorktreeSkillTest(unittest.TestCase):
     def test_branch_registration_conflict_and_wrong_branch_are_blocked(self) -> None:
         work_item = "REQ-003"
         issue = "ISSUE-003"
-        self.assertEqual(self.invoke("create", work_item=work_item, issue=issue)["status"], "PASS")
+        self.assertEqual(
+            self.invoke("create", work_item=work_item, issue=issue, branch_topic="registration-conflict")["status"],
+            "PASS",
+        )
         target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
         moved = self.base / "moved-worktree"
         self.git(self.repo, "worktree", "move", str(target), str(moved))
-        conflict = self.invoke("cleanup", work_item=work_item, issue=issue)
+        conflict = self.invoke("cleanup", work_item=work_item, issue=issue, branch_topic="registration-conflict")
         self.assertEqual(conflict["status"], "BLOCKED")
         self.assertIn("其他 Worktree", conflict["error"]["cause"])
         self.assertTrue(any("worktree list" in item["source"] for item in conflict["evidence"]))
@@ -212,16 +223,19 @@ class WorktreeSkillTest(unittest.TestCase):
 
         work_item = "REQ-004"
         issue = "ISSUE-004"
-        created = self.invoke("create", work_item=work_item, issue=issue)
+        created = self.invoke("create", work_item=work_item, issue=issue, branch_topic="wrong-branch-check")
         self.assertEqual(created["status"], "PASS")
         target = Path(created["details"]["worktree"])
         expected = created["details"]["branch"]
         self.git(target, "switch", "-c", "unexpected-branch")
-        wrong = self.invoke("inspect", work_item=work_item, issue=issue)
+        wrong = self.invoke("inspect", work_item=work_item, issue=issue, branch_topic="wrong-branch-check")
         self.assertEqual(wrong["status"], "BLOCKED")
         self.assertTrue(any("symbolic-ref" in item["source"] for item in wrong["evidence"]))
         self.git(target, "switch", expected)
-        self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "PASS")
+        self.assertEqual(
+            self.invoke("cleanup", work_item=work_item, issue=issue, branch_topic="wrong-branch-check")["status"],
+            "PASS",
+        )
 
     def test_all_branch_mappings_and_unbounded_sequence(self) -> None:
         mappings = {
@@ -234,12 +248,20 @@ class WorktreeSkillTest(unittest.TestCase):
         for number, (prefix, branch_type) in enumerate(mappings.items(), start=1000):
             work_item = "{}-{}".format(prefix, number)
             issue = "ISSUE-{}".format(number)
+            branch_topic = "semantic-change-{}".format(number)
             with self.subTest(work_item=work_item):
-                created = self.invoke("create", work_item=work_item, issue=issue)
-                expected = "{}/{}-{}-tiny-service".format(branch_type, work_item, issue)
+                created = self.invoke(
+                    "create", work_item=work_item, issue=issue, branch_topic=branch_topic
+                )
+                expected = "{}/{}".format(branch_type, branch_topic)
                 self.assertEqual(created["status"], "PASS")
                 self.assertEqual(created["details"]["branch"], expected)
-                self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "PASS")
+                self.assertEqual(
+                    self.invoke(
+                        "cleanup", work_item=work_item, issue=issue, branch_topic=branch_topic
+                    )["status"],
+                    "PASS",
+                )
 
     def test_missing_git_is_not_configured(self) -> None:
         env = os.environ.copy()
