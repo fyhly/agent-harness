@@ -21,6 +21,7 @@ python3 .agents/skills/git-delivery/scripts/git_delivery.py <inspect|commit|push
   --work-item <REQ-NNN|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
   --issue <ISSUE-NNN> \
   --service <lowercase-kebab-case> \
+  --branch-topic <lowercase-kebab-case-business-meaning> \
   [--message <commit-message>] \
   [--remote <remote-name>]
 ```
@@ -61,6 +62,12 @@ inputs:
     source: System Knowledge 与真实 Repo
     validation: 小写 kebab-case，首字符为小写字母
     sensitive: false
+  branch_topic:
+    type: string
+    required: true
+    source: Issue
+    validation: 小写 kebab-case 业务含义，必须与 Issue Worktree 创建输入一致
+    sensitive: false
   message:
     type: string
     required: commit 为 true，其他动作为 false
@@ -80,11 +87,13 @@ inputs:
 ```text
 Repo:     repos/<service>/
 Worktree: worktrees/<work-item>/<issue>-<service>/
-Branch:   <type>/<work-item>-<issue>-<service>
+Branch:   <type>/<branch-topic>
 ```
 
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
 `MAINT → chore`。
+
+Work Item、Issue 和 Service ID 不进入 Branch 名；`branch_topic` 必须读取自同一 Issue，不能在交付阶段改名。
 
 ## 动作契约
 

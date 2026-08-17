@@ -17,7 +17,8 @@ python3 .agents/skills/issue-worktree/scripts/worktree.py <create|inspect|cleanu
   --workspace-root <path> \
   --work-item <REQ-NNN|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
   --issue <ISSUE-NNN> \
-  --service <lowercase-kebab-case>
+  --service <lowercase-kebab-case> \
+  --branch-topic <lowercase-kebab-case-business-meaning>
 ```
 
 ## 输入契约
@@ -54,6 +55,12 @@ inputs:
     source: System Knowledge 与真实 Repo
     validation: 小写 kebab-case，首字符为小写字母
     sensitive: false
+  branch_topic:
+    type: string
+    required: true
+    source: Issue
+    validation: 小写 kebab-case 业务含义，当前 Service 内唯一
+    sensitive: false
 ```
 
 固定解析结果为：
@@ -61,11 +68,14 @@ inputs:
 ```text
 Repo:     repos/<service>/
 Worktree: worktrees/<work-item>/<issue>-<service>/
-Branch:   <type>/<work-item>-<issue>-<service>
+Branch:   <type>/<branch-topic>
 ```
 
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
 `MAINT → chore`。
+
+Work Item、Issue 和 Service ID 只决定 Worktree 路径与归属，不进入 Branch 名。调用方必须从 Issue 读取
+稳定的 `branch_topic`，不得根据标题临时改写。
 
 ## 输出契约
 

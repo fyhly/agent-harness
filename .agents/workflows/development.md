@@ -10,13 +10,14 @@
   [Plan](../templates/plan.md)；
 - 父 Work Item 的验收标准、决策和适用 ADR；
 - 目标 Service 的真实 [`repos/<service>/`](../../repos/README.md) 基准；
-- Work Item 类型、ID、Issue ID 和目标 Service，用于确定 Branch 与 Issue Worktree；
+- Work Item 类型、ID、Issue ID、目标 Service 和 Issue 的 Branch Topic，用于确定 Branch 与 Issue Worktree；
 - 现有代码、测试、构建方式和 [Delivery Safety](../policies/delivery-safety.md)。
 
 ## 流程
 
 1. 确认当前目标、范围、Plan、依赖和未决问题没有变化；变化时停止并重新 Planning/决策。
-2. 按 [`worktrees/<work-item-id>/<issue-id>-<service>/`](../../worktrees/README.md) 和类型分支映射，
+2. 按 [`worktrees/<work-item-id>/<issue-id>-<service>/`](../../worktrees/README.md)、类型分支映射和 Issue
+   的 Branch Topic，
    调用 [Issue Worktree Skill](../skills/issue-worktree/SKILL.md) 的 `create`；创建后用 `inspect`
    核对 Repository、Branch、HEAD 和路径关联，禁止在 `repos/` 基准视图开发。
 3. 进入已核对的 Issue Worktree，阅读受影响实现、测试和所有相关调用路径，确定满足 Plan 的最小

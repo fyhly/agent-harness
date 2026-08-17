@@ -49,6 +49,7 @@
 每个 [Issue](../templates/issue.md) 必须小、独立、可测试、可审阅，并记录：
 
 - 父 Work Item、目标 Service 和边界；
+- 当前 Service 内唯一的小写 kebab-case Branch Topic，描述业务含义而不是 Work Item、Issue 或 Service ID；
 - 验收标准与父级目标的对应关系；
 - 依赖关系，不要求同一 Service 只能有一个 Issue；
 - 测试责任、风险和完成判据。
