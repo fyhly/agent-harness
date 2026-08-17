@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+HARNESS_DEFAULT_BRANCH = "master"
 
 
 class OnboardingError(Exception):
@@ -80,7 +81,7 @@ def output(
         "evidence": evidence_items or [],
         "error": error,
         "next_action": next_action,
-        "details": details or {"config": None, "services": []},
+        "details": details or {"config": None, "workspace_branch": None, "services": []},
     }
 
 
@@ -386,6 +387,46 @@ def workspace(args: argparse.Namespace) -> Tuple[Path, Path, Path]:
         raise OnboardingError("BLOCKED", "repos", "repos 必须是普通目录且不得为符号链接", "恢复 Workspace repos/ 目录")
     load_services(config)
     return root, repos, config
+
+
+def require_workspace_branch(
+    binary: str, root: Path, config: Path, action: str
+) -> Tuple[str, dict]:
+    proc = git(binary, ["symbolic-ref", "--quiet", "--short", "HEAD"], cwd=root)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise OnboardingError(
+            "BLOCKED",
+            "workspace-branch",
+            "Agent Harness 必须位于明确 Branch",
+            "切换到用户确认的业务分支后重试",
+        )
+    branch = proc.stdout.strip()
+    item = evidence("workspace-branch:{}".format(branch), "已验证外层 Agent Harness Branch")
+    services = load_services(config)
+    branch_details = {
+        "config": str(config),
+        "workspace_branch": branch,
+        "services": [],
+    }
+    if branch == HARNESS_DEFAULT_BRANCH and services:
+        raise OnboardingError(
+            "BLOCKED",
+            "services.yaml",
+            "master 必须保持空 Service 注册表",
+            "把具体 Service 配置保留在用户确认的业务分支",
+            [item],
+            details=branch_details,
+        )
+    if branch == HARNESS_DEFAULT_BRANCH and action == "onboard":
+        raise OnboardingError(
+            "BLOCKED",
+            "workspace-branch",
+            "禁止在 master 接入具体项目",
+            "从已验证 master 创建或切换到用户确认的业务分支",
+            [item],
+            details=branch_details,
+        )
+    return branch, item
 
 
 def git_value(binary: str, repo: Path, args: List[str], location: str) -> str:
@@ -763,12 +804,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         args = parse_args(argv)
         root, repos, config = workspace(args)
         binary = require_git()
-        if args.action == "onboard":
-            result = onboard(args, binary, root, repos, config)
-        elif args.action == "sync":
-            result = sync(args, binary, root, repos, config)
-        else:
-            result = inspect(args, binary, root, repos, config)
+        branch, branch_item = require_workspace_branch(binary, root, config, args.action)
+        try:
+            if args.action == "onboard":
+                result = onboard(args, binary, root, repos, config)
+            elif args.action == "sync":
+                result = sync(args, binary, root, repos, config)
+            else:
+                result = inspect(args, binary, root, repos, config)
+        except OnboardingError as error:
+            error.evidence.insert(0, branch_item)
+            error.details.setdefault("config", str(config))
+            error.details["workspace_branch"] = branch
+            raise
+        result["evidence"].insert(0, branch_item)
+        result["details"]["workspace_branch"] = branch
     except OnboardingError as error:
         result = fail(error)
     except (OSError, UnicodeError) as error:

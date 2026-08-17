@@ -49,6 +49,16 @@ agent-harness/
 └── worktrees/
 ```
 
+### 3.1 分支模型
+
+`master` 是不接入具体项目的通用控制面，只保存协议、架构、模板、Skill 和空的 Service 注册表。每个业务
+从已验证 `master` 创建自己的长期业务分支，在该分支保存 `services.yaml` 映射和对应 Deployment Runbook；
+`repos/` 仍是被忽略的本地物化结果，不进入任何外层 Branch。
+
+新业务分支推荐使用 `business/<business-id>`；用户已明确确认的既有非 `master` 分支可以保留。通用规则在
+独立的 `master` 基线分支上审阅并人工合入 `master`，业务分支再定期合入 `master` 更新。业务配置不得随
+业务分支整体反向合入 `master`。
+
 ## 4. Agent 协议
 
 `.agents/` 按职责分为：
@@ -66,6 +76,7 @@ agent-harness/
 `docs/system/services.yaml` 只保存 `<service>: <repository>` 的极简项目配置，驱动 `repos/` 本地物化；
 路径、默认分支和部署 Runbook 路径均由该映射推导。依赖、环境和领域仍只保存有 Evidence 的系统事实。
 没有真实证据时使用合法空结构或明确的 `UNKNOWN`、`NOT_CONFIGURED`，不得根据 Repo 名称猜测职责。
+该配置按 Branch 隔离：`master` 固定为空 mapping，业务分支保存本业务的一个或多个 Service。
 
 `work/` 只接受 Requirement、Bug、Incident、Tech Debt、Maintenance 五类 Work Item。Issue、Plan、Decision 和 Release 必须归属于具体父 Work Item，不建立全局集合。
 

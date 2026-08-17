@@ -37,15 +37,24 @@ services:
 | 默认分支 | Repository 的 Remote HEAD |
 | 部署 Runbook | `docs/runbooks/<service>-deployment.md` |
 
+配置与具体 Service Runbook 属于当前业务分支。`master` 是通用基线，必须保持 `services: {}`，且只保留
+Runbook 目录说明。新业务分支推荐命名为 `business/<business-id>`；已经由用户明确确认的非 `master`
+业务分支可以续接。
+
 ## 流程
 
 ### 1. Preflight
 
 1. 完整读取 [Repository Onboarding Skill](../skills/repository-onboarding/SKILL.md)。
-2. 验证 Service ID 是小写 kebab-case，Repository 是可验证 Git 来源且不含内联凭据或秘密。
-3. 检查 `services.yaml`、目标路径、同一 Repository 的重复映射、外层 Git 状态与认证能力。
-4. 同一 Service 与同一 Repository 是幂等续接；同名不同源、同源不同名或现有路径冲突返回
+2. 读取外层 Harness 当前 Branch；若为 `master`，先从当前已验证的远程 `master` 创建或切换到用户确认的
+   业务分支。业务身份不明确时返回 `ASK_HUMAN`，不得用 Service ID 猜测。
+3. 验证 Service ID 是小写 kebab-case，Repository 是可验证 Git 来源且不含内联凭据或秘密。
+4. 检查 `services.yaml`、目标路径、同一 Repository 的重复映射、外层 Git 状态与认证能力。
+5. 同一 Service 与同一 Repository 是幂等续接；同名不同源、同源不同名或现有路径冲突返回
    `ASK_HUMAN`，流程保持 `BLOCKED`。
+
+Repository Onboarding Skill 在任何写动作前再次验证 Branch：`master` 上的 `onboard` 或非空 Service 配置
+必须返回 `BLOCKED`，不得先探测 Remote 或修改配置。
 
 ### 2. 登记并同步 Repository
 
@@ -86,6 +95,19 @@ services:
 3. 部署步骤；
 4. 部署后验证；
 5. 回滚与人工边界。
+
+环境域名必须按以下顺序只读发现，不得用 Service ID 猜测应用名或域名：
+
+```text
+项目内部署文件或用户确认的应用名
+→ Aone 应用环境映射
+→ Normandy app-env 与 uni-connect
+→ Normandy domain、VIP、证书记录补查
+```
+
+按 Daily、Staging、Production 记录所有状态成功的域名绑定及 Evidence 来源。VIP 查询为空不能单独证明没有
+域名；只有上述适用来源均无记录时才写 `NOT_CONFIGURED`，不得创建占位域名。依赖域名的 Health 或 Smoke
+验证保持 `BLOCKED`，直到该环境出现真实域名或另有已验证 Endpoint。
 
 不运行这些命令，不安装依赖，不执行构建、测试、PR 或部署。若 Evidence 不能支持完整部署方式，不创建
 或补写占位 Runbook，整体 Onboarding 返回 `BLOCKED`；已有文件保持原状。

@@ -3,3 +3,4 @@
 /worktrees/*
 !/worktrees/README.md
 /.idea/
+/work/*
