@@ -105,8 +105,9 @@ Runbook 路径固定为 `docs/runbooks/<service>-deployment.md`。接入只允�
 接入 `BLOCKED`，不创建占位 Runbook，也不执行构建、测试、PR 或部署。
 
 实际开发按 `worktrees/<work-item-id>/<issue-id>-<service>/` 隔离。同一 Work Item、同一 Service
-允许多个 Issue，各自使用 `<type>/<branch-topic>` Branch 和独立 Worktree；`branch-topic` 是 Issue
-中确认的小写 kebab-case 业务含义，不包含 Work Item、Issue 或 Service ID。创建、检查和安全清理由
+允许多个 Issue，各自使用 `<type>/<issue-topic>` Branch 和独立 Worktree；`issue-topic` 直接取自
+`ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>` 的语义后缀，不包含 Work Item ID、Issue 序号或
+Service ID。创建、检查和安全清理由
 [Issue Worktree Skill](../../.agents/skills/issue-worktree/SKILL.md) 完成；操作必须幂等，拒绝路径或
 符号链接越界，有未提交变更（dirty）的 Worktree 默认不得清理，且不使用 `--force` 或删除 Branch。
 

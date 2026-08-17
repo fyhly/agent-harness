@@ -34,13 +34,15 @@
 
 | 子产物 | ID / 文件规则 | 唯一性范围 |
 | --- | --- | --- |
-| Issue | `ISSUE-<SEQUENCE>`；文件为 `issues/<ISSUE-ID>.md` | 父 Work Item 内唯一 |
+| Issue | `ISSUE-<SEQUENCE>-<TOPIC>`；文件为 `issues/<ISSUE-ID>.md` | 父 Work Item 内唯一 |
 | Plan | 不分配新 ID；文件为 `plans/<ISSUE-ID>.md` | 与同名 Issue 一一对应 |
 | Decision | `DEC-<SEQUENCE>`；记录在父级 `decisions.md` | 父 Work Item 内唯一 |
 | Release | `REL-<SEQUENCE>`；文件为 `release/<RELEASE-ID>.md` | 父 Work Item 内唯一 |
 
-子产物的规范身份由父 Work Item 路径和本地 ID 共同确定；`SEQUENCE` 同样是至少三位十进制数字。
-不得仅凭子 ID 跨 Work Item 建立引用。
+子产物的规范身份由父 Work Item 路径和本地 ID 共同确定；`SEQUENCE` 同样是至少三位十进制数字，Issue
+的 `TOPIC` 是小写 kebab-case 业务含义，例如 `ISSUE-001-retry-sandbox-start`。序号与语义后缀在创建后
+均不可变；同一 Service 的语义后缀必须在该 Repository 的 Branch 命名空间内唯一。不得仅凭子 ID 跨
+Work Item 建立引用。
 
 ## 每类实例的必需结构
 

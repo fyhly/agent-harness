@@ -160,8 +160,9 @@ Intake
 
 - 固定隔离单位为 `Work Item → Issue → Plan → Branch → Worktree → PR`；实际开发只在
   `worktrees/<work-item-id>/<issue-id>-<service>/` 中进行。
-- Service 开发 Branch 固定为 `<type>/<branch-topic>`；类型由 Work Item 映射，`branch-topic` 来自 Issue
-  中确认的小写 kebab-case 业务含义。Work Item ID、Issue ID 和 Service ID 不进入 Branch 名。
+- Service 开发 Branch 固定为 `<type>/<issue-topic>`；类型由 Work Item 映射，`issue-topic` 直接取自
+  `ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>` 的语义后缀。Work Item ID、Issue 序号和 Service ID
+  不进入 Branch 名。
 - Worktree 创建、检查和清理使用
   [`issue-worktree`](.agents/skills/issue-worktree/SKILL.md)；Commit 与非 Force Push 使用
   [`git-delivery`](.agents/skills/git-delivery/SKILL.md)；GitHub PR、CI 和 Review 使用

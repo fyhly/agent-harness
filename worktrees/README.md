@@ -7,21 +7,21 @@ worktrees/<work-item-id>/<issue-id>-<service>/
 ```
 
 同一 Work Item、同一 Service 可以拥有多个 Issue；每个 Issue 使用独立 Branch 和 Worktree，例如
-`ISSUE-001-order-service/` 与 `ISSUE-002-order-service/`，不得复用开发区。
+`ISSUE-001-export-storyboard-order-service/` 与 `ISSUE-002-retry-sandbox-start-order-service/`，不得复用开发区。
 
 ## 分支映射
 
 | Work Item 类型 | 分支前缀 | 完整格式 |
 | --- | --- | --- |
-| Requirement | `feature/` | `feature/<branch-topic>` |
-| Bug | `fix/` | `fix/<branch-topic>` |
-| Incident | `hotfix/` | `hotfix/<branch-topic>` |
-| Tech Debt | `refactor/` | `refactor/<branch-topic>` |
-| Maintenance | `chore/` | `chore/<branch-topic>` |
+| Requirement | `feature/` | `feature/<issue-topic>` |
+| Bug | `fix/` | `fix/<issue-topic>` |
+| Incident | `hotfix/` | `hotfix/<issue-topic>` |
+| Tech Debt | `refactor/` | `refactor/<issue-topic>` |
+| Maintenance | `chore/` | `chore/<issue-topic>` |
 
-`branch-topic` 必须来自 Issue 中确认的小写 kebab-case 业务含义，例如 `export-storyboard` 或
-`retry-sandbox-start`。Work Item ID、Issue ID 和 Service ID 继续决定 Worktree 路径与归属，但不进入 Branch
-名；同一 Service 的并行 Issue 必须使用不同主题。
+`issue-topic` 直接取自 Issue ID 的语义后缀。例如 `ISSUE-001-retry-sandbox-start` 对应
+`<type>/retry-sandbox-start`。Work Item ID、完整 Issue ID 和 Service ID 继续决定 Worktree 路径与归属；
+Work Item ID、Issue 序号和 Service ID 不进入 Branch 名。同一 Service 不得为不同 Issue 复用同一语义后缀。
 
 ## 操作规则
 
