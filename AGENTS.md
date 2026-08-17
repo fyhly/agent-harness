@@ -22,9 +22,9 @@ Service Deployment Runbook。项目接入只发生在从已验证 `master` 创�
    目标内实际存在的 scoped `AGENTS.md`、README 或构建入口。随后只加载与当前类型、阶段和目标有关的文件。
 3. 检查用户是否引用了现有 Work Item；能够唯一对应时续接该对象，不能唯一对应时不得猜测或重复创建。
 4. 在产生副作用前确认精确目标、允许范围、当前 Git 状态、Provider 状态和必要人工决定。
-5. 只有用户或适用 Workflow 明确要求独立执行者时才分派 Subagent；分派前读取
-   [Subagent Coordination](.agents/policies/subagent-coordination.md) 和目标
-   [Role](.agents/roles/README.md)，并先确定任务包与单写者隔离边界。
+5. 父 Agent 可以自主决定是否以及如何使用内置 Subagent、Claude Code、Qoder CLI 来提高效率、覆盖面和
+   Token 利用率；使用前读取 [Subagent Coordination](.agents/policies/subagent-coordination.md) 和目标
+   [Role](.agents/roles/README.md)，由父 Agent 按当前任务决定 Provider、Role、上下文、串并行和 Worktree。
 
 ## 默认任务路由
 
