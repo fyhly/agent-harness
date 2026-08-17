@@ -49,33 +49,7 @@ agent-harness/
 └── worktrees/
 ```
 
-## 4. 实施阶段
-
-### Phase 1
-
-建立完整骨架和最小文档。
-
-### Phase 2
-
-填充 Agent Protocol。
-
-### Phase 3
-
-填充 System Knowledge 和 Work Item Model。
-
-### Phase 4
-
-实现 Multi-Repo、Worktree 和本地开发闭环。
-
-### Phase 5
-
-接入 Git Delivery 和 CI。
-
-### Phase 6
-
-接入环境推进和生产验证。
-
-## 5. Agent 协议
+## 4. Agent 协议
 
 `.agents/` 按职责分为：
 
@@ -87,7 +61,7 @@ agent-harness/
 
 协议只描述可验证的推进条件。依赖外部 Provider 的动作在未配置时必须返回 `NOT_CONFIGURED` 或 `BLOCKED`，不得伪造成功。
 
-## 6. 系统知识与 Work Item 模型
+## 5. 系统知识与 Work Item 模型
 
 `docs/system/` 只保存有证据的系统事实：服务、依赖、环境和领域。没有真实证据时使用合法空结构或明确的 `UNKNOWN`、`NOT_CONFIGURED`，不得根据 Repo 名称猜测职责。
 
@@ -95,7 +69,7 @@ agent-harness/
 
 文档维护优先更新已有正式来源（Source of Truth），并在变更后检查协议、架构、系统知识和 Work Item 引用的一致性。
 
-## 7. Multi-Repo 与本地开发闭环
+## 6. Multi-Repo 与本地开发闭环
 
 `repos/<service>/` 是服务的独立 Git Repository 基准，不是 Submodule，也不直接承载 Work Item
 修改。没有用户提供的真实来源时不 Clone、不猜测服务事实。运行时 Repo 由外层 `.gitignore` 排除，
@@ -124,9 +98,9 @@ Requirement
 `LOCAL_READY` 必须有 Branch/HEAD/Worktree 关联、分层测试和开发者自审证据；它不以 PR、CI 或
 独立 Review 为前置，也不表示 Git 交付完成。
 
-## 8. Git Delivery
+## 7. Git Delivery
 
-Phase 5 在 `LOCAL_READY` 之后建立固定交付链：
+在 `LOCAL_READY` 之后执行固定交付链：
 
 ```text
 LOCAL_READY
@@ -151,9 +125,9 @@ Evidence 失效。
 required CI 全部 `PASS`，独立 Review `APPROVED` 且没有未解决阻塞项。该状态不等于 Merge 授权，
 Agent 不执行 Merge 或自动合并；最终重要 Merge Approval 保留给人工。
 
-## 9. Environment Promotion 与 Release
+## 8. Environment Promotion 与 Release
 
-Phase 6 在人工 Merge 决定和已验证的默认分支 Commit 之后定义固定发布链：
+在人工 Merge 决定和已验证的默认分支 Commit 之后执行固定发布链：
 
 ```text
 人工 Merge 与已验证默认分支 Commit
@@ -177,17 +151,15 @@ Daily、Staging 和 Production 必须使用同一 Artifact Digest；任何重建
 Provider 适配器只在真实服务和平台信息齐备，并能验证端点、身份、目标、动作与 Evidence 后按具体 Provider
 接入；不提前创建通用、占位或模拟适配器。CLI 存在或部分认证可用都不足以证明能力已配置。
 
-## 10. 当前边界
-
-当前实现 Phase 6：Environment Promotion 与 Release 协议。
+## 9. 当前边界
 
 当前机器未找到 `gh`，认证也无法验证，因此 GitHub Provider 是 `NOT_CONFIGURED`，PR、required CI、Review 和
-`READY_TO_MERGE` 链保持 `BLOCKED`。Phase 4 的 disposable 本地 bare Remote 只验收本地 Git Push，
+`READY_TO_MERGE` 链保持 `BLOCKED`。Disposable 本地 bare Remote 只验收本地 Git Push，
 不能作为 GitHub 成功证据；没有人工 Merge 和已验证默认分支 Commit，也不能进入 Build Once。
 
 本机虽可能存在部分相关 CLI 或认证子能力，但仓库没有真实服务、应用/流水线/环境端点、Artifact Digest、
 日志/指标/链路追踪的可观测范围或数据库只读目标。Artifact、Build、Deployment、Environment Testing、
 Observability 与 Database Read-only Provider 因此均为 `NOT_CONFIGURED`，Daily、Staging、Production Gate
 均为 `BLOCKED`。
-“Phase 6 本地协议就绪”不表示任何真实 Build、部署、Production 验证或 Release 成功；当前未执行
+本地协议就绪不表示任何真实 Build、部署、Production 验证或 Release 成功；当前未执行
 Production，也没有虚构 `PASS`。

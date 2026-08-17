@@ -78,7 +78,7 @@ Evidence 才必须同时包含 Release、Commit、Artifact Digest 和目标环�
 与 Review 不能验证，依赖链保持 `BLOCKED`。一次性本地 bare Remote 只证明本地 `git push` 行为，
 不能作为 GitHub Provider 成功 Evidence。
 
-## Phase 6 环境 Provider 基线
+## 环境 Provider 基线
 
 当前未验证面向本 Workspace 精确服务与环境目标的 Artifact、Build、Deployment、Environment Testing、
 Logs、Metrics、Tracing 或 Database Read-only Provider、endpoint、目标身份与平台动作 Evidence，能力

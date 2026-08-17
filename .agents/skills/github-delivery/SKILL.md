@@ -289,6 +289,6 @@ Evidence 至少保留命令、退出状态、必要的脱敏输出、时间，�
 
 ## 当前 Provider 状态
 
-Phase 5 本地预检未找到 `gh` 可执行文件，因此 `github-cli` 为 `NOT_CONFIGURED`。认证、目标
+本地预检未找到 `gh` 可执行文件，因此 `github-cli` 为 `NOT_CONFIGURED`。认证、目标
 Repository 的 GitHub 可访问性、Draft PR、required CI 和 Review 均未验证；本 Skill 当前不得返回
 这些动作的 `PASS`，GitHub 交付链保持 `BLOCKED`。

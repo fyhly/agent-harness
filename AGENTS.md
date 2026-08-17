@@ -2,8 +2,8 @@
 
 ## 运行模式
 
-Phase 1–6 的协议框架已经完成，当前为长期运行模式。框架就绪不代表任何真实 Service、Provider、
-PR、环境 Gate 或 Release 已成功；这些状态必须在每次任务中用当前 Evidence 验证。
+本 Workspace 按长期运行规则处理任务。协议框架就绪不代表任何真实 Service、Provider、PR、环境 Gate
+或 Release 已成功；这些状态必须在每次任务中用当前 Evidence 验证。
 
 始终从包含本文件的 Agent Harness Git 根目录启动 Codex。不要把 `repos/<service>/` 或
 `worktrees/...` 单独作为 Codex 项目根；否则外层指令不一定进入当前 Instruction Chain。
