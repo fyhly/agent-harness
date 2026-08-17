@@ -21,8 +21,9 @@ Plan。Planning 回答“如何做和如何证明完成”，不执行代码、�
 2. 基于真实资料确认现有架构和受影响服务/模块，不根据目录或 Repo 名称猜职责。
 3. 按小、独立、可测试、可审阅拆分
    [Issue](../templates/issue.md)，允许同一 Service 多 Issue，并记录依赖图。
-4. 为每个 Issue 明确上下文、范围、非目标、验收标准与父级目标的映射，并确定当前 Service 内唯一的
-   小写 kebab-case Branch Topic。
+4. 为每个 Issue 明确上下文、范围、非目标、验收标准与父级目标的映射，并分配父 Work Item 内唯一的
+   `ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>` ID；语义后缀还必须在当前 Service 的 Branch
+   命名空间内唯一。
 5. 使用 [Plan 模板](../templates/plan.md) 记录技术方案、受影响模块、API/事件/数据库变化、
    实现步骤和错误处理。
 6. 补全测试计划、迁移、回滚、风险、相关 ADR 和完成标准。

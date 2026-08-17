@@ -2,11 +2,10 @@
 
 ## 元数据
 
-- 标识（ID）：`<ISSUE-ID>`
+- 标识（ID）：`ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>`
 - 父工作项：`<相对链接>`
 - 工作项类型：`<Requirement|Bug|Incident|Tech Debt|Maintenance>`
 - 服务：`<一个已确认服务>`
-- 分支主题（Branch Topic）：`<小写 kebab-case 业务含义>`
 - 状态：`<状态>`
 - 负责人：`<负责人>`
 
