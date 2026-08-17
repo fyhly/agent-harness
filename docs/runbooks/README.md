@@ -1,5 +1,14 @@
 # Runbooks
 
+这里保存两类有 Evidence 支撑的长期操作手册：
+
+- 已接入 Service 的部署、验证和回滚步骤；
+- 不绑定具体 Service 的公共排障与 Provider 操作方法。
+
+公共手册索引：
+
+- [SLS 日志查询](sls-log-query.md)：使用 `aliyun` CLI 只读查询 SLS 日志的统一流程。
+
 每个已接入 Service 的稳定部署方式写在：
 
 ```text
@@ -10,7 +19,7 @@ docs/runbooks/<service>-deployment.md
 真实文件、Provider 只读 Evidence 或用户明确确认生成 Runbook；无法确认完整部署方式时不猜测、不创建
 占位文件，Onboarding 保持 `BLOCKED`。
 
-## 固定结构
+## Deployment Runbook 固定结构
 
 每个 Deployment Runbook 只包含以下五部分：
 
