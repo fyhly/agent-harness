@@ -37,15 +37,24 @@ services:
 | 默认分支 | Repository 的 Remote HEAD |
 | 部署 Runbook | `docs/runbooks/<service>-deployment.md` |
 
+配置与具体 Service Runbook 属于当前业务分支。`master` 是通用基线，必须保持 `services: {}`，且只保留
+Runbook 目录说明。新业务分支推荐命名为 `business/<business-id>`；已经由用户明确确认的非 `master`
+业务分支可以续接。
+
 ## 流程
 
 ### 1. Preflight
 
 1. 完整读取 [Repository Onboarding Skill](../skills/repository-onboarding/SKILL.md)。
-2. 验证 Service ID 是小写 kebab-case，Repository 是可验证 Git 来源且不含内联凭据或秘密。
-3. 检查 `services.yaml`、目标路径、同一 Repository 的重复映射、外层 Git 状态与认证能力。
-4. 同一 Service 与同一 Repository 是幂等续接；同名不同源、同源不同名或现有路径冲突返回
+2. 读取外层 Harness 当前 Branch；若为 `master`，先从当前已验证的远程 `master` 创建或切换到用户确认的
+   业务分支。业务身份不明确时返回 `ASK_HUMAN`，不得用 Service ID 猜测。
+3. 验证 Service ID 是小写 kebab-case，Repository 是可验证 Git 来源且不含内联凭据或秘密。
+4. 检查 `services.yaml`、目标路径、同一 Repository 的重复映射、外层 Git 状态与认证能力。
+5. 同一 Service 与同一 Repository 是幂等续接；同名不同源、同源不同名或现有路径冲突返回
    `ASK_HUMAN`，流程保持 `BLOCKED`。
+
+Repository Onboarding Skill 在任何写动作前再次验证 Branch：`master` 上的 `onboard` 或非空 Service 配置
+必须返回 `BLOCKED`，不得先探测 Remote 或修改配置。
 
 ### 2. 登记并同步 Repository
 

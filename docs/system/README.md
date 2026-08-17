@@ -27,6 +27,10 @@ services:
 `services` 是 mapping：key 为唯一的小写 kebab-case Service ID，value 为用户确认且可验证的 Git
 Repository 来源。不得保存内联 Token、密码、私钥或其他秘密。同一 Repository 不得映射到多个 Service ID。
 
+注册表按外层 Harness Branch 隔离。`master` 只维护通用规则，必须保持 `services: {}`；具体 Service 只写入
+从已验证 `master` 创建且由用户确认的业务分支。同一业务分支可以登记该业务的多个 Service，不增加业务名、
+Branch 或本地路径等重复配置字段。
+
 以下值不进入配置：
 
 | 值 | 固定来源 |
