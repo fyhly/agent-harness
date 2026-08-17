@@ -7,6 +7,7 @@
 
 公共手册索引：
 
+- [MetaHub Sandbox 日志查询](metahub-log-query.md)：从 Aone Sandbox 定位单个实例并查询即时日志。
 - [SLS 日志查询](sls-log-query.md)：使用 `aliyun` CLI 只读查询 SLS 日志的统一流程。
 
 每个已接入 Service 的稳定部署方式写在：
