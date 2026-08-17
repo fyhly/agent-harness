@@ -49,9 +49,10 @@ Default Branch:     Remote HEAD
 
 Runbook 路径只返回在 `details` 中；本 Skill 不创建或修改 Runbook。
 
-外层 Harness `master` 是空的通用基线。本 Skill 在读取或写入 Remote 前验证当前 Branch：`master` 上只允许
-对空注册表执行 `inspect` 或 `sync`，`onboard` 必须返回 `BLOCKED`；`master` 上出现非空注册表时所有动作
-均返回 `BLOCKED`。业务分支身份由调用 Workflow 和用户确认，本 Skill 不根据 Service ID 猜测或创建 Branch。
+外层 Harness `master` 是空的通用基线，业务分支固定为 `feature/<business-id>`。本 Skill 在读取或写入
+Remote 前验证当前 Branch：不匹配该格式时，只允许对空注册表执行 `inspect` 或 `sync`；`onboard` 或非空
+注册表必须返回 `BLOCKED`。业务身份由调用 Workflow 和用户确认，本 Skill 不根据 Service ID 猜测或创建
+Branch。
 
 ## 输入契约
 
@@ -121,8 +122,8 @@ details:
 
 - 只写 `docs/system/services.yaml`、`repos/<service>/` 和该 Service 的本地 Git 元数据；拒绝 `..`、绝对
   Service 覆盖、符号链接越界、Submodule、linked worktree 和 Gitlink。
-- 拒绝 detached HEAD；拒绝在外层 Harness `master` 接入 Service，且拒绝 `master` 上任何非空 Service
-  注册表。分支验证发生在 Remote 探测和配置写入之前。
+- 拒绝 detached HEAD；拒绝在不匹配 `feature/<business-id>` 的外层 Harness Branch 接入 Service，且拒绝
+  这些分支上的任何非空 Service 注册表。分支验证发生在 Remote 探测和配置写入之前。
 - 配置通过同目录临时文件、`fsync` 与 `os.replace` 原子写入；Clone 先落在本次创建的临时目录，失败只
   清理该临时目录。既有目标永不 Reset、Clean、Rebase、Force 或删除。
 - 同一 Service 写动作使用跨进程锁；注册表修改另加全局锁，避免并发丢失更新。

@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
-HARNESS_DEFAULT_BRANCH = "master"
+BUSINESS_BRANCH_RE = re.compile(r"^feature/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 
 
 class OnboardingError(Exception):
@@ -408,21 +408,21 @@ def require_workspace_branch(
         "workspace_branch": branch,
         "services": [],
     }
-    if branch == HARNESS_DEFAULT_BRANCH and services:
+    if not BUSINESS_BRANCH_RE.fullmatch(branch) and services:
         raise OnboardingError(
             "BLOCKED",
             "services.yaml",
-            "master 必须保持空 Service 注册表",
-            "把具体 Service 配置保留在用户确认的业务分支",
+            "非业务分支必须保持空 Service 注册表",
+            "把具体 Service 配置保留在 feature/<business-id> 业务分支",
             [item],
             details=branch_details,
         )
-    if branch == HARNESS_DEFAULT_BRANCH and action == "onboard":
+    if not BUSINESS_BRANCH_RE.fullmatch(branch) and action == "onboard":
         raise OnboardingError(
             "BLOCKED",
             "workspace-branch",
-            "禁止在 master 接入具体项目",
-            "从已验证 master 创建或切换到用户确认的业务分支",
+            "只允许在 feature/<business-id> 业务分支接入项目",
+            "从已验证 master 创建或切换到用户确认的 feature/<business-id> 分支",
             [item],
             details=branch_details,
         )
