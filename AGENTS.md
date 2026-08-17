@@ -12,10 +12,9 @@ PR、环境 Gate 或 Release 已成功；这些状态必须在每次任务中用
 
 开始任何任务前：
 
-1. 阅读 [`docs/architecture/agent-engineering-workspace.md`](docs/architecture/agent-engineering-workspace.md)、
-   [`.agents/workflows/README.md`](.agents/workflows/README.md) 和 [`work/README.md`](work/README.md)。
-2. 判断请求是只读任务还是实施任务；只读取与当前类型、阶段和目标有关的 Workflow、Policy、Template
-   与 Skill，不为“完整”加载无关内容。
+1. 判断请求是只读任务还是实施任务，并按下方“目录路由”定位正式来源；不要预读全部目录。
+2. 固定目录先读下方路由表链接的索引；动态 Work Item、Service 或 Worktree 先读最近的父级索引，再读
+   目标内实际存在的 scoped `AGENTS.md`、README 或构建入口。随后只加载与当前类型、阶段和目标有关的文件。
 3. 检查用户是否引用了现有 Work Item；能够唯一对应时续接该对象，不能唯一对应时不得猜测或重复创建。
 4. 在产生副作用前确认精确目标、允许范围、当前 Git 状态、Provider 状态和必要人工决定。
 
@@ -57,13 +56,55 @@ Intake
 示例或占位 Work Item。未知事实写 `UNKNOWN`，未配置能力写 `NOT_CONFIGURED`，需要用户决定时返回
 `ASK_HUMAN` 且受影响流程保持 `BLOCKED`。
 
-## 核心目录
+## 目录路由（按需读取）
 
-- `.agents/`：Agent 的 Workflow、Policy、Role、Template 与 Skill。
-- `docs/`：已验证的系统和工程知识。
-- `work/`：真实 Work Item 及其 Issue、Plan、Decision、状态和 Release Evidence。
-- `repos/`：真实 Service 独立 Git Repository 的只读基准视图，不直接开发。
-- `worktrees/`：Issue 级实际开发区。
+本节是路由索引，不替代各固定目录自己的 `README.md`。不要为了解上下文扫描整个 Workspace；固定目录
+读取表中链接，动态目录读取最近的父级索引和其中实际存在的 scoped 指令/入口，再读任务需要的文件。
+表中覆盖长期语义目录；`.git/`、`.idea/`、缓存、依赖和生成目录不是项目知识来源，不需要加入任务路由。
+
+### Agent 协议
+
+| 路径 | 保存什么 | 何时读取 | 写入边界 |
+| --- | --- | --- | --- |
+| [`.agents/workflows/`](.agents/workflows/README.md) | 阶段顺序、输入输出、状态迁移和失败回路 | 归类实施请求、进入新阶段或恢复受阻流程时；先读索引，再读一个适用 Workflow | 只修改长期流程协议；不保存任务实例或当前运行状态 |
+| [`.agents/policies/`](.agents/policies/README.md) | 强制 Gate、安全规则、Provider 状态和人工决策边界 | 检查就绪/完成、执行外部动作、推进环境或需要人工决定前 | 只修改跨任务强制规则；不得为让当前任务通过而放宽 Gate |
+| [`.agents/roles/`](.agents/roles/README.md) | 角色职责、输入、输出和交接边界 | 分派子任务、切换职责或做独立 Review 时 | 只定义长期角色契约；不保存人员、任务状态或 Review 结论 |
+| [`.agents/templates/`](.agents/templates/README.md) | Work Item、Issue、Plan、Decision、ADR、Postmortem 和 Release 的标准结构 | 创建或更新对应正式产物前 | 只保存模板；真实实例写入 `work/` 或相应 `docs/` 目录 |
+| [`.agents/skills/`](.agents/skills/README.md) | 可执行能力及其输入、输出、Evidence 和安全契约 | 确定需要某项具体能力后；调用前必须完整阅读该 Skill 的 `SKILL.md` | Script 只能位于所属 Skill 内；不得把能力 `PASS` 当作 Workflow 或 Gate 自动通过 |
+
+### 系统与工程知识
+
+| 路径 | 保存什么 | 何时读取 | 写入边界 |
+| --- | --- | --- | --- |
+| [`docs/system/`](docs/system/README.md) | 有 Evidence 的服务、依赖、环境和领域事实 | 做影响分析、选择目标 Service/环境、检查跨服务依赖或 Provider 目标时 | 只有新 Evidence 直接支持时更新；未知、空列表和未配置状态不得被猜测补全 |
+| [`docs/system/domains/`](docs/system/domains/README.md) | 已确认的业务领域边界、职责和 Service 引用 | 请求涉及领域归属、领域边界或跨领域影响时 | 只有领域身份与边界 Evidence 充分时更新；拆分、合并或重命名先取得人工决定 |
+| [`docs/architecture/`](docs/architecture/agent-engineering-workspace.md) | Workspace 总体架构和已确认的系统级边界 | 任务改变 Service 边界、公共契约、数据模型、基础设施、跨服务关系，或其他正式来源发生冲突时 | 保存长期架构，不记录单个任务进度；普通查询或局部修改不要求预读全文 |
+| [`docs/design/`](docs/design/README.md) | 已确认系统或模块的长期详细设计 | Plan 或实现依赖既有详细设计，或批准的新设计需要成为长期来源时 | 只基于真实范围与设计 Evidence 创建；不写待讨论方案或占位文档 |
+| [`docs/rfcs/`](docs/rfcs/README.md) | 尚在讨论的技术提案 | 用户要求评估提案，或当前设计仍需正式讨论和决策时 | 只记录有范围、负责人和决策流程的真实提案；通过后按决定路由到 Design/ADR |
+| [`docs/adr/`](docs/adr/README.md) | 已确定的重要跨服务或 Workspace 架构决策 | 规划涉及长期架构取舍，或需要确认既有决定是否约束当前方案时 | 只记录已确认决定及 Evidence；单服务决定跟随 Service Repo，任务内决定写入父 Work Item |
+| [`docs/testing/`](docs/testing/README.md) | 项目级测试策略和规范 | 设计测试方案、改变测试层级/公共质量标准或判定环境测试 Evidence 时 | 只写项目级长期规则；具体 Service 命令和用例跟随 Service Repo |
+| [`docs/runbooks/`](docs/runbooks/README.md) | 已验证的部署、回滚和排障操作手册 | 执行或设计环境操作、排障、恢复和回滚前 | 只有真实目标、Provider 和已验证命令时写入；不得保存猜测步骤或秘密 |
+| [`docs/postmortems/`](docs/postmortems/README.md) | 跨事故模式和可复用长期知识 | 处理相似 Incident、做系统性改进或沉淀跨事故经验时 | Incident 完整复盘留在其 Work Item；这里只提炼已确认的长期知识 |
+
+### 工作与代码
+
+| 路径 | 保存什么 | 何时读取 | 写入边界 |
+| --- | --- | --- | --- |
+| [`work/`](work/README.md) | 真实 Work Item 及其 Issue、Plan、Decision、状态和 Release Evidence | 用户引用现有 Work Item，或实施任务完成 Intake 后 | 只创建真实实例；类型只能是 Requirement、Bug、Incident、Tech Debt、Maintenance，子产物必须属于父项 |
+| [`work/requirements/`](work/requirements/README.md) | 新增或改变用户、业务能力的 Work Item | Intake 唯一归类为 Requirement 时 | 使用 `REQ-*` 结构；普通缺陷、事故、行为不变的债务或维护不得写入 |
+| [`work/bugs/`](work/bugs/README.md) | 已有行为偏离明确预期的普通缺陷 | Intake 唯一归类为 Bug，且不存在需要优先止血的线上影响时 | 使用 `BUG-*` 结构；复现、根因和回归 Evidence 不得猜测 |
+| [`work/incidents/`](work/incidents/README.md) | 线上中断、降级和优先恢复稳定性的事故 | 存在当前生产影响、止血、恢复或事故复盘任务时 | 使用 `INC-*` 结构；先恢复再根因和永久修复，Production 动作仍受人工决策约束 |
+| [`work/tech-debt/`](work/tech-debt/README.md) | 保持约定外部行为的结构性复杂度、成本或风险 | Intake 唯一归类为 Tech Debt 时 | 使用 `DEBT-*` 结构；必须记录行为基线和可衡量改善，不能夹带新业务能力 |
+| [`work/maintenance/`](work/maintenance/README.md) | 依赖、Runtime、配置、证书和例行工程维护 | Intake 唯一归类为 Maintenance 时 | 使用 `MAINT-*` 结构；若改变业务能力转 Requirement，若已有线上影响转 Incident |
+| `work/<type>/<work-item-id>/` | 一个真实 Work Item 的主记录、分析/调查、决定和 `status.yaml` | 续接该 Work Item，或完成 Intake 后创建并推进它时；先读对应类型 README，再读 `status.yaml` 与主记录 | 必须符合类型必需结构；`status.yaml` 是当前生命周期状态的唯一正式来源 |
+| `work/<type>/<work-item-id>/issues/` | 归属于父 Work Item 的独立、可测试、可审阅执行边界 | Planning、Development 或 Review 需要确认 Issue 范围与依赖时 | 只保存真实 Issue；禁止孤立 Issue 和顶层/全局 `issues/` |
+| `work/<type>/<work-item-id>/plans/` | Issue 的技术方案、测试、迁移、回滚和完成定义 | Development Ready 检查和开始实现前 | 除允许的总览外，每个 Plan 必须与同名 Issue 一一对应；禁止全局 `plans/` |
+| `work/<type>/<work-item-id>/release/` | Artifact、环境 Gate、人工批准和发布 Evidence | 有真实发布范围并进入 Promotion/Release 时 | 类型契约要求的空目录照常建立；无真实发布范围不创建 Release 文件/实例，禁止全局 `release/` 或 `releases/` |
+| [`repos/`](repos/README.md) | 各 Service 的独立 Git Repository 基准视图 | 查证真实代码、测试、配置、调用关系和影响范围时 | 不直接开发；只接入用户提供且可验证的独立 Repo，不自行 Clone 或猜职责 |
+| `repos/<service>/` | 一个 Service 的真实代码、测试、配置及独立 Git 历史 | 影响分析、Planning 或为该 Service 创建 Worktree 前；读取其中实际存在的 scoped `AGENTS.md`、README 和构建入口 | 作为只读基准，不实施 Work Item 变更；发现意外修改立即停止并报告 |
+| `repos/<service>/docs/` | 单个 Service 自己维护的内部知识 | 当前任务涉及该 Service 的行为、接口、数据或运行约束时 | 按 Service 自身规范在对应 Issue Worktree 中维护；不把单服务正文复制到 Workspace 全局文档 |
+| [`worktrees/`](worktrees/README.md) | `worktrees/<work-item-id>/<issue-id>-<service>/` 下的 Issue 级实际开发区 | Issue 和 Plan 已通过 Development Ready，准备实现、测试、提交或安全清理时 | 只通过 Issue Worktree 协议创建/检查/清理；代码变更在此实施，并遵守目标 Service 自身指令 |
+| `.codex-handoff/` | 历史实施交接材料 | 仅在审计框架建设历史或用户明确要求时 | 不是运行时 Source of Truth，不得提交，也不得用其历史状态覆盖当前 Evidence |
 
 ## 事实来源（Source of Truth）
 
