@@ -32,7 +32,7 @@ class GitDeliveryTest(unittest.TestCase):
         self.base = Path(self.temporary.name)
         self.workspace = self.base / "workspace"
         self.repo = self.workspace / "repos" / "tiny-service"
-        self.target = self.workspace / "worktrees" / "REQ-001" / "ISSUE-001-tiny-service"
+        self.target = self.workspace / "worktrees" / "REQ-001" / "ISSUE-001-deliver-story-tiny-service"
         self.remote = self.base / "origin.git"
         self.repo.mkdir(parents=True)
         self.target.parent.mkdir(parents=True)
@@ -151,9 +151,8 @@ exec "$REAL_GIT" "$@"
         env: dict = None,
         extra: list = None,
         work_item: str = "REQ-001",
-        issue: str = "ISSUE-001",
+        issue: str = "ISSUE-001-deliver-story",
         service: str = "tiny-service",
-        branch_topic: str = "deliver-story",
     ) -> dict:
         command = [
             sys.executable,
@@ -167,8 +166,6 @@ exec "$REAL_GIT" "$@"
             issue,
             "--service",
             service,
-            "--branch-topic",
-            branch_topic,
         ]
         if remote is not None:
             command.extend(("--remote", remote))
@@ -517,16 +514,14 @@ done
         }
         for number, (prefix, branch_type) in enumerate(mappings.items(), start=1000):
             work_item = "{}-{}".format(prefix, number)
-            issue = "ISSUE-{}".format(number)
-            branch_topic = "semantic-change-{}".format(number)
-            branch = "{}/{}".format(branch_type, branch_topic)
+            issue_topic = "semantic-change-{}".format(number)
+            issue = "ISSUE-{}-{}".format(number, issue_topic)
+            branch = "{}/{}".format(branch_type, issue_topic)
             target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
             target.parent.mkdir()
             self.git(self.repo, "worktree", "add", "-b", branch, str(target), "HEAD")
             with self.subTest(work_item=work_item):
-                inspected = self.invoke(
-                    "inspect", work_item=work_item, issue=issue, branch_topic=branch_topic
-                )
+                inspected = self.invoke("inspect", work_item=work_item, issue=issue)
                 self.assertEqual(inspected["status"], "PASS")
                 self.assertEqual(inspected["details"]["branch"], branch)
 

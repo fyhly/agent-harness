@@ -1,6 +1,6 @@
 ---
 name: issue-worktree
-version: 1.0.0
+version: 2.0.0
 description: 在固定 Workspace 路径中创建、检查或安全清理一个 Issue 级 Git Worktree
 owner: agent-engineering-workspace
 provider: git-cli
@@ -16,9 +16,8 @@ side_effects: create 创建本地 Branch 和 Worktree；inspect 只读；cleanup
 python3 .agents/skills/issue-worktree/scripts/worktree.py <create|inspect|cleanup> \
   --workspace-root <path> \
   --work-item <REQ-NNN|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
-  --issue <ISSUE-NNN> \
-  --service <lowercase-kebab-case> \
-  --branch-topic <lowercase-kebab-case-business-meaning>
+  --issue <ISSUE-NNN-lowercase-kebab-case-business-meaning> \
+  --service <lowercase-kebab-case>
 ```
 
 ## 输入契约
@@ -47,19 +46,13 @@ inputs:
     type: string
     required: true
     source: Issue
-    validation: ^ISSUE-[0-9]{3,}$
+    validation: ^ISSUE-[0-9]{3,}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
     sensitive: false
   service:
     type: string
     required: true
     source: System Knowledge 与真实 Repo
     validation: 小写 kebab-case，首字符为小写字母
-    sensitive: false
-  branch_topic:
-    type: string
-    required: true
-    source: Issue
-    validation: 小写 kebab-case 业务含义，当前 Service 内唯一
     sensitive: false
 ```
 
@@ -68,14 +61,14 @@ inputs:
 ```text
 Repo:     repos/<service>/
 Worktree: worktrees/<work-item>/<issue>-<service>/
-Branch:   <type>/<branch-topic>
+Branch:   <type>/<issue-topic>
 ```
 
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
 `MAINT → chore`。
 
-Work Item、Issue 和 Service ID 只决定 Worktree 路径与归属，不进入 Branch 名。调用方必须从 Issue 读取
-稳定的 `branch_topic`，不得根据标题临时改写。
+Work Item、完整 Issue ID 和 Service ID 只决定 Worktree 路径与归属。Branch 的 `issue-topic` 直接取自
+Issue ID 的语义后缀；Work Item ID、Issue 序号和 Service ID 不进入 Branch 名，也不接受重复主题输入。
 
 ## 输出契约
 

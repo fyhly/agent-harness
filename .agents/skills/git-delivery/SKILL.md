@@ -1,6 +1,6 @@
 ---
 name: git-delivery
-version: 1.0.0
+version: 2.0.0
 description: 在固定 Issue Worktree 中检查状态、提交已暂存变更，并以非强制方式推送确定性 Branch
 owner: agent-engineering-workspace
 provider: git-cli
@@ -19,9 +19,8 @@ side_effects: inspect 只读；commit 创建一个本地 Commit；push 设置匹
 python3 .agents/skills/git-delivery/scripts/git_delivery.py <inspect|commit|push> \
   --workspace-root <path> \
   --work-item <REQ-NNN|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
-  --issue <ISSUE-NNN> \
+  --issue <ISSUE-NNN-lowercase-kebab-case-business-meaning> \
   --service <lowercase-kebab-case> \
-  --branch-topic <lowercase-kebab-case-business-meaning> \
   [--message <commit-message>] \
   [--remote <remote-name>]
 ```
@@ -54,19 +53,13 @@ inputs:
     type: string
     required: true
     source: Issue
-    validation: ^ISSUE-[0-9]{3,}$
+    validation: ^ISSUE-[0-9]{3,}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
     sensitive: false
   service:
     type: string
     required: true
     source: System Knowledge 与真实 Repo
     validation: 小写 kebab-case，首字符为小写字母
-    sensitive: false
-  branch_topic:
-    type: string
-    required: true
-    source: Issue
-    validation: 小写 kebab-case 业务含义，必须与 Issue Worktree 创建输入一致
     sensitive: false
   message:
     type: string
@@ -87,13 +80,14 @@ inputs:
 ```text
 Repo:     repos/<service>/
 Worktree: worktrees/<work-item>/<issue>-<service>/
-Branch:   <type>/<branch-topic>
+Branch:   <type>/<issue-topic>
 ```
 
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
 `MAINT → chore`。
 
-Work Item、Issue 和 Service ID 不进入 Branch 名；`branch_topic` 必须读取自同一 Issue，不能在交付阶段改名。
+Branch 的 `issue-topic` 直接取自 Issue ID 的语义后缀。Work Item ID、Issue 序号和 Service ID 不进入
+Branch 名；Git Delivery 不接受第二份主题输入，因此不能在交付阶段改名。
 
 ## 动作契约
 
