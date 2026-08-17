@@ -5,6 +5,19 @@
 
 ## 工作流总览
 
+纯 Repository 接入是独立的 Workspace 基础操作：
+
+```text
+用户确认 Service + Repository
+→ services.yaml
+→ Repository Onboarding
+→ repos/<service>
+→ docs/runbooks/<service>-deployment.md
+→ PASS | BLOCKED
+```
+
+它不创建 Work Item，也不进入开发或发布链。其他实施任务仍使用下方主流程：
+
 ```text
 Intake
 → Requirement | Bug | Incident | Tech Debt | Maintenance
@@ -27,6 +40,7 @@ Documentation Maintenance 贯穿所有阶段。
 
 | Workflow | 职责 |
 | --- | --- |
+| [Repository Onboarding](repository-onboarding.md) | 按极简 Service 配置同步已有 Repository，并生成有 Evidence 的部署 Runbook |
 | [Intake](intake.md) | 将请求唯一归类为五类 Work Item 之一 |
 | [Requirement](requirement.md) | 新需求或新能力的澄清、拆分和验收 |
 | [Bug](bug.md) | 以证据、复现、根因和回归测试修复普通缺陷 |

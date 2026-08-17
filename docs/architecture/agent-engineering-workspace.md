@@ -63,7 +63,9 @@ agent-harness/
 
 ## 5. 系统知识与 Work Item 模型
 
-`docs/system/` 只保存有证据的系统事实：服务、依赖、环境和领域。没有真实证据时使用合法空结构或明确的 `UNKNOWN`、`NOT_CONFIGURED`，不得根据 Repo 名称猜测职责。
+`docs/system/services.yaml` 只保存 `<service>: <repository>` 的极简项目配置，驱动 `repos/` 本地物化；
+路径、默认分支和部署 Runbook 路径均由该映射推导。依赖、环境和领域仍只保存有 Evidence 的系统事实。
+没有真实证据时使用合法空结构或明确的 `UNKNOWN`、`NOT_CONFIGURED`，不得根据 Repo 名称猜测职责。
 
 `work/` 只接受 Requirement、Bug、Incident、Tech Debt、Maintenance 五类 Work Item。Issue、Plan、Decision 和 Release 必须归属于具体父 Work Item，不建立全局集合。
 
@@ -71,9 +73,25 @@ agent-harness/
 
 ## 6. Multi-Repo 与本地开发闭环
 
-`repos/<service>/` 是服务的独立 Git Repository 基准，不是 Submodule，也不直接承载 Work Item
-修改。没有用户提供的真实来源时不 Clone、不猜测服务事实。运行时 Repo 由外层 `.gitignore` 排除，
-避免外层 Repository 收录嵌套 Repo 或 Gitlink。
+`repos/<service>/` 是 `docs/system/services.yaml` 的本地物化结果，也是服务的独立 Git Repository 基准；
+它不是 Submodule，也不直接承载 Work Item 修改。运行时 Repo 由外层 `.gitignore` 排除，避免外层
+Repository 收录嵌套 Repo 或 Gitlink。
+
+纯接入已有 Repository 是 Workspace 基础操作，不创建 Work Item、Issue、Plan 或 Release：
+
+```text
+用户确认 Service + Repository
+→ services.yaml
+→ Repository Onboarding
+→ repos/<service>/
+→ docs/runbooks/<service>-deployment.md
+```
+
+配置只含 Service ID 与 Repository；本地路径固定为 `repos/<service>/`，默认分支来自 Remote HEAD，
+Runbook 路径固定为 `docs/runbooks/<service>-deployment.md`。接入只允许安全 Clone、匹配 Origin 的干净默认
+分支 fast-forward 与只读检查；部署方式必须来自真实项目文件、Provider 只读 Evidence 或用户确认，并固定
+记录项目与目标、环境与流水线、部署步骤、部署后验证、回滚与人工边界五部分。缺少可信部署方式时整体
+接入 `BLOCKED`，不创建占位 Runbook，也不执行构建、测试、PR 或部署。
 
 实际开发按 `worktrees/<work-item-id>/<issue-id>-<service>/` 隔离。同一 Work Item、同一 Service
 允许多个 Issue，各自使用类型映射的 Branch 和独立 Worktree。创建、检查和安全清理由

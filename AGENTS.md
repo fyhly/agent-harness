@@ -12,7 +12,7 @@
 
 开始任何任务前：
 
-1. 判断请求是只读任务还是实施任务，并按下方“目录路由”定位正式来源；不要预读全部目录。
+1. 判断请求是只读任务、Repository 接入还是实施任务，并按下方“目录路由”定位正式来源；不要预读全部目录。
 2. 固定目录先读下方路由表链接的索引；动态 Work Item、Service 或 Worktree 先读最近的父级索引，再读
    目标内实际存在的 scoped `AGENTS.md`、README 或构建入口。随后只加载与当前类型、阶段和目标有关的文件。
 3. 检查用户是否引用了现有 Work Item；能够唯一对应时续接该对象，不能唯一对应时不得猜测或重复创建。
@@ -24,6 +24,22 @@
 
 解释、审查、诊断、查询和状态报告默认只读。可以检查文件、Git、测试与 Provider Evidence，但除非用户
 同时明确要求修改，否则不创建 Work Item、不改文件、不提交、不 Push，也不执行外部写动作。
+
+### Repository 接入
+
+用户明确要求接入已有 Git Repository，且不要求修改项目代码、实现需求或执行部署时，直接执行
+[`Repository Onboarding`](.agents/workflows/repository-onboarding.md)，不进入 Intake，也不创建 Work Item、
+Issue、Plan 或 Release。
+
+接入以 [`docs/system/services.yaml`](docs/system/services.yaml) 为唯一项目配置：先登记用户确认的
+`<service>: <repository>`，再由
+[`repository-onboarding`](.agents/skills/repository-onboarding/SKILL.md) 同步并检查
+`repos/<service>/`，最后基于真实项目文件、只读 Provider Evidence 或用户确认生成
+`docs/runbooks/<service>-deployment.md`。路径、默认分支和 Runbook 路径均由 Service ID 推导，不重复配置。
+
+无法验证 Repository 或完整部署方式时，接入保持 `BLOCKED`；不得猜测部署命令、创建占位 Runbook、修改
+项目代码、安装依赖、运行构建或测试、创建 PR，或触发任何环境部署。若同一请求还包含代码或业务变更，
+Repository 接入完成后再按实施任务进入 Intake。
 
 ### 实施任务
 
@@ -76,14 +92,14 @@ Intake
 
 | 路径 | 保存什么 | 何时读取 | 写入边界 |
 | --- | --- | --- | --- |
-| [`docs/system/`](docs/system/README.md) | 有 Evidence 的服务、依赖、环境和领域事实 | 做影响分析、选择目标 Service/环境、检查跨服务依赖或 Provider 目标时 | 只有新 Evidence 直接支持时更新；未知、空列表和未配置状态不得被猜测补全 |
+| [`docs/system/`](docs/system/README.md) | 极简 Service Repository 配置，以及有 Evidence 的依赖、环境和领域事实 | 接入 Repository、做影响分析、选择目标 Service/环境、检查跨服务依赖或 Provider 目标时 | Service 映射只通过 Repository Onboarding 更新；其余事实只有新 Evidence 直接支持时更新 |
 | [`docs/system/domains/`](docs/system/domains/README.md) | 已确认的业务领域边界、职责和 Service 引用 | 请求涉及领域归属、领域边界或跨领域影响时 | 只有领域身份与边界 Evidence 充分时更新；拆分、合并或重命名先取得人工决定 |
 | [`docs/architecture/`](docs/architecture/agent-engineering-workspace.md) | Workspace 总体架构和已确认的系统级边界 | 任务改变 Service 边界、公共契约、数据模型、基础设施、跨服务关系，或其他正式来源发生冲突时 | 保存长期架构，不记录单个任务进度；普通查询或局部修改不要求预读全文 |
 | [`docs/design/`](docs/design/README.md) | 已确认系统或模块的长期详细设计 | Plan 或实现依赖既有详细设计，或批准的新设计需要成为长期来源时 | 只基于真实范围与设计 Evidence 创建；不写待讨论方案或占位文档 |
 | [`docs/rfcs/`](docs/rfcs/README.md) | 尚在讨论的技术提案 | 用户要求评估提案，或当前设计仍需正式讨论和决策时 | 只记录有范围、负责人和决策流程的真实提案；通过后按决定路由到 Design/ADR |
 | [`docs/adr/`](docs/adr/README.md) | 已确定的重要跨服务或 Workspace 架构决策 | 规划涉及长期架构取舍，或需要确认既有决定是否约束当前方案时 | 只记录已确认决定及 Evidence；单服务决定跟随 Service Repo，任务内决定写入父 Work Item |
 | [`docs/testing/`](docs/testing/README.md) | 项目级测试策略和规范 | 设计测试方案、改变测试层级/公共质量标准或判定环境测试 Evidence 时 | 只写项目级长期规则；具体 Service 命令和用例跟随 Service Repo |
-| [`docs/runbooks/`](docs/runbooks/README.md) | 已验证的部署、回滚和排障操作手册 | 执行或设计环境操作、排障、恢复和回滚前 | 只有真实目标、Provider 和已验证命令时写入；不得保存猜测步骤或秘密 |
+| [`docs/runbooks/`](docs/runbooks/README.md) | 每个已接入 Service 的部署 Runbook，以及已验证的回滚和排障手册 | Repository 接入，以及执行或设计环境操作、排障、恢复和回滚前 | 只基于真实项目文件、Provider Evidence 或用户确认写入；不得保存猜测、任务实例状态或秘密 |
 | [`docs/postmortems/`](docs/postmortems/README.md) | 跨事故模式和可复用长期知识 | 处理相似 Incident、做系统性改进或沉淀跨事故经验时 | Incident 完整复盘留在其 Work Item；这里只提炼已确认的长期知识 |
 
 ### 工作与代码
@@ -100,7 +116,7 @@ Intake
 | `work/<type>/<work-item-id>/issues/` | 归属于父 Work Item 的独立、可测试、可审阅执行边界 | Planning、Development 或 Review 需要确认 Issue 范围与依赖时 | 只保存真实 Issue；禁止孤立 Issue 和顶层/全局 `issues/` |
 | `work/<type>/<work-item-id>/plans/` | Issue 的技术方案、测试、迁移、回滚和完成定义 | Development Ready 检查和开始实现前 | 除允许的总览外，每个 Plan 必须与同名 Issue 一一对应；禁止全局 `plans/` |
 | `work/<type>/<work-item-id>/release/` | Artifact、环境 Gate、人工批准和发布 Evidence | 有真实发布范围并进入 Promotion/Release 时 | 类型契约要求的空目录照常建立；无真实发布范围不创建 Release 文件/实例，禁止全局 `release/` 或 `releases/` |
-| [`repos/`](repos/README.md) | 各 Service 的独立 Git Repository 基准视图 | 查证真实代码、测试、配置、调用关系和影响范围时 | 不直接开发；只接入用户提供且可验证的独立 Repo，不自行 Clone 或猜职责 |
+| [`repos/`](repos/README.md) | `services.yaml` 中各 Service 的独立 Git Repository 本地基准视图 | Repository 接入，以及查证真实代码、测试、配置、调用关系和影响范围时 | 只通过 Repository Onboarding 按配置同步；不直接开发、不临时 Clone、不猜职责 |
 | `repos/<service>/` | 一个 Service 的真实代码、测试、配置及独立 Git 历史 | 影响分析、Planning 或为该 Service 创建 Worktree 前；读取其中实际存在的 scoped `AGENTS.md`、README 和构建入口 | 作为只读基准，不实施 Work Item 变更；发现意外修改立即停止并报告 |
 | `repos/<service>/docs/` | 单个 Service 自己维护的内部知识 | 当前任务涉及该 Service 的行为、接口、数据或运行约束时 | 按 Service 自身规范在对应 Issue Worktree 中维护；不把单服务正文复制到 Workspace 全局文档 |
 | [`worktrees/`](worktrees/README.md) | `worktrees/<work-item-id>/<issue-id>-<service>/` 下的 Issue 级实际开发区 | Issue 和 Plan 已通过 Development Ready，准备实现、测试、提交或安全清理时 | 只通过 Issue Worktree 协议创建/检查/清理；代码变更在此实施，并遵守目标 Service 自身指令 |
@@ -122,8 +138,9 @@ Intake
 
 - Work Item 的身份和生命周期以 `status.yaml` 为准；目标、范围、Issue、Plan、Decision 和 Release
   分别以 [`work/README.md`](work/README.md) 指定的正式文件为准。
-- 系统事实以 `docs/system/`、真实 Service 代码/测试和可复现 Evidence 共同验证；发现冲突时停止依赖旧结论，
-  更新正式来源或返回 `BLOCKED`。
+- Service ID 与 Repository 来源以 `docs/system/services.yaml` 为准；本地路径由 Service ID 推导。其他系统事实
+  以 `docs/system/`、真实 Service 代码/测试和可复现 Evidence 共同验证；发现冲突时停止依赖旧结论，更新
+  正式来源或返回 `BLOCKED`。
 - Git、CI、Review、Artifact、环境和可观测状态以当前目标的真实命令或 Provider Evidence 为准；静态文档中的
   历史探测结果不能覆盖新 Evidence。
 - `.codex-handoff/` 仅是历史实施交接材料，不是长期运行时 Source of Truth，不得提交到 Git，也不得作为
