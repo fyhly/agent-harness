@@ -38,6 +38,7 @@ class RepositoryOnboardingTest(unittest.TestCase):
         (self.workspace / "docs" / "runbooks").mkdir(parents=True)
         self.config = self.workspace / "docs" / "system" / "services.yaml"
         self.config.write_text("schema_version: 1\nservices: {}\n", encoding="utf-8")
+        git("init", "-b", "business/test", str(self.workspace))
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -106,6 +107,7 @@ class RepositoryOnboardingTest(unittest.TestCase):
         self.assertIn('order-service: "{}"'.format(remote), self.config.read_text(encoding="utf-8"))
         self.assertNotIn(str(remote), json.dumps(first))
         self.assertFalse((self.workspace / "docs" / "runbooks" / "order-service-deployment.md").exists())
+        self.assertEqual(first["details"]["workspace_branch"], "business/test")
 
         proc, repeated = self.onboard("order-service", remote)
         self.assertEqual(proc.returncode, 0, repeated)
@@ -176,6 +178,29 @@ class RepositoryOnboardingTest(unittest.TestCase):
         proc, payload = self.run_cli("inspect", env=env)
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(payload["status"], "NOT_CONFIGURED")
+
+    def test_master_rejects_onboarding_and_nonempty_registry(self) -> None:
+        remote = self.base / "never-contacted.git"
+        git("symbolic-ref", "HEAD", "refs/heads/master", cwd=self.workspace)
+        proc, blocked = self.onboard("blocked-service", remote)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(blocked["error"]["location"], "workspace-branch")
+        self.assertEqual(self.config.read_text(encoding="utf-8"), "schema_version: 1\nservices: {}\n")
+        self.assertFalse((self.workspace / "repos" / "blocked-service").exists())
+
+        proc, empty = self.run_cli("inspect")
+        self.assertEqual(proc.returncode, 0, empty)
+        self.assertEqual(empty["details"]["workspace_branch"], "master")
+
+        self.config.write_text(
+            'schema_version: 1\nservices:\n  blocked-service: "{}"\n'.format(remote),
+            encoding="utf-8",
+        )
+        proc, invalid = self.run_cli("inspect")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(invalid["status"], "BLOCKED")
+        self.assertEqual(invalid["error"]["location"], "services.yaml")
 
 
 if __name__ == "__main__":
