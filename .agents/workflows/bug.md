@@ -42,7 +42,6 @@ Workflow；分类依据来自 [Intake](intake.md)。
 ## 推进条件
 
 - 修复前必须有复现或足以证明根因的等价证据；
-- 实现与测试安全边界遵循 [Delivery Safety](../policies/delivery-safety.md)。
 
 ## 失败状态
 
