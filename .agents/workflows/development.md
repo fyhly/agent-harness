@@ -10,16 +10,27 @@
   [Plan](../templates/plan.md)；
 - 父 Work Item 的验收标准、决策和适用 ADR；
 - 目标 Service 的真实 [`repos/<service>/`](../../repos/README.md) 基准；
-- Work Item 类型、ID、含语义后缀的 Issue ID 和目标 Service，用于确定 Branch 与 Issue Worktree；
-- 现有代码、测试、构建方式和 [Delivery Safety](../policies/delivery-safety.md)。
+- Work Item 类型、ID、含语义后缀的 Issue ID 和 `target_type`，用于确定 Branch 与适用的隔离方式；
+- `target_type: service` 继续使用目标 Service 的真实 Repo、Service Worktree 和 Issue Worktree Skill；
+  `target_type: workspace` 不绑定 Service、不调用 Service Worktree Skill，在 `master` 基线隔离；两类目标共享本 Workflow
+  的步骤顺序；
+- 现有代码、测试和构建方式，以及适用的交付安全约束。
+
+## 触发条件
+
+仅当当前 Issue 与 Plan 已通过 Development Ready，依赖、目标类型和必要输入均已就绪，且没有未决的产品、架构或范围
+决定时，才进入 Development。入口沿用既有 Intake → Planning → Development 路由，不在本 Workflow 重定义上游步骤。
 
 ## 流程
 
-1. 确认当前目标、范围、Plan、依赖和未决问题没有变化；变化时停止并重新 Planning/决策。
-2. 按 [`worktrees/<work-item-id>/<issue-id>-<service>/`](../../worktrees/README.md)、类型分支映射和 Issue ID
-   的业务语义后缀，
-   调用 [Issue Worktree Skill](../skills/issue-worktree/SKILL.md) 的 `create`；创建后用 `inspect`
-   核对 Repository、Branch、HEAD 和路径关联，禁止在 `repos/` 基准视图开发。
+1. 确认当前目标、范围、Plan、依赖和未决问题没有变化；[Definition of Ready](../policies/definition-of-ready.md) 的
+   Development Ready 必须 `PASS`。目标、范围、Plan、依赖或决定变化时，按 [Human Decision](../policies/human-decision.md)
+   停止并重新 Planning/决策。
+2. 按 `target_type` 选择隔离：`service` 按 [`worktrees/<work-item-id>/<issue-id>-<service>/`](../../worktrees/README.md)、
+   类型分支映射和 Issue ID 的业务语义后缀，调用 [Issue Worktree Skill](../skills/issue-worktree/SKILL.md) 的 `create`，
+   创建后用 `inspect` 核对 Repository、Branch、HEAD 和路径关联；`workspace` 不绑定 Service、不调用 Service Worktree
+   Skill，在 `master` 基线隔离并核对 Branch、HEAD 和路径。两类目标均禁止在 `repos/` 基准视图开发，并满足
+   [Delivery Safety](../policies/delivery-safety.md)。
 3. 进入已核对的 Issue Worktree，阅读受影响实现、测试和所有相关调用路径，确定满足 Plan 的最小
    根因级改动。
 4. 与行为修改同步新增或更新测试；Bug/Incident 永久修复先建立回归测试。
@@ -27,8 +38,9 @@
    修复后重新运行受影响层级。
 6. 依次运行原失败测试、相关测试、模块测试、适用集成测试和本地场景。
 7. 再次 `inspect`，记录路径、Branch、HEAD、工作区状态和变更摘要；执行开发者自审，检查范围、
-   错误处理、迁移、回滚、文档和敏感信息。
-8. 本地检查与开发者自审通过后，将验证命令、退出状态、必要输出、自审结果和剩余风险写回对应
+   错误处理、迁移、回滚、文档和敏感信息；按 [Definition of Done](../policies/definition-of-done.md) 核对本地完成条件。
+8. 本地检查与开发者自审通过，且 [Definition of Done](../policies/definition-of-done.md) 的 Local Gate 有真实证据后，
+   将验证命令、退出状态、必要输出、自审结果和剩余风险写回对应
    Issue/Plan 与父 Work Item，并产生 `LOCAL_READY`；独立
    [Review](review.md)、PR 和 CI 属于后续 Git 交付阶段，不作为 `LOCAL_READY` 前置。
 
@@ -42,12 +54,10 @@
 
 ## 推进条件
 
-- [Definition of Ready](../policies/definition-of-ready.md) 的 Development Ready 必须 `PASS`；
-- `create` 与 `inspect` 必须 `PASS`，隔离、分支、测试和数据安全必须满足
-  [Delivery Safety](../policies/delivery-safety.md)；
-- 产品、架构或范围决策遵循 [Human Decision](../policies/human-decision.md)；
-- `LOCAL_READY` 只要求 Local Gate 与
-  [本地实现完成条件](../policies/definition-of-done.md) 有真实证据，不依赖 PR、CI 或独立 Reviewer。
+- Development Ready 必须 `PASS`；
+- `create` 与 `inspect` 必须 `PASS`，隔离、分支、测试和数据安全必须满足既定安全约束；
+- 产品、架构或范围决策遵循当前人工决策边界；
+- `LOCAL_READY` 只要求 Local Gate 与本地实现完成条件有真实证据，不依赖 PR、CI 或独立 Reviewer。
 
 ## 失败状态
 
