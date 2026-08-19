@@ -5,6 +5,11 @@
 处理依赖、Runtime、配置、证书和例行工程维护，使受维护对象从明确当前状态安全迁移到明确目标状态。
 它不承载未声明的产品行为变化或纯结构性重构。
 
+## 触发条件
+
+依赖、Runtime、配置、证书或例行工程维护请求，且保持约定外部行为时进入本 Workflow；需要改变业务行为转
+Requirement，已有活跃线上影响转 Incident。
+
 ## 输入
 
 - 按 [Maintenance 模板](../templates/maintenance.md) 记录的对象、当前状态和目标状态；
@@ -18,8 +23,9 @@
 2. 识别兼容性、弃用项、迁移步骤、停机风险、数据影响和回滚边界。
 3. 若维护会改变用户/业务行为，转入 Requirement；若已造成活跃线上影响，转入 Incident。
 4. 将维护拆为可独立验证的 Issue，并通过 [Planning](planning.md) 形成
-   [Plan](../templates/plan.md) 与分阶段回滚点。
-5. 在隔离环境执行 [Development](development.md)，先验证兼容性和迁移，再更新受影响对象。
+   [Plan](../templates/plan.md) 与分阶段回滚点；按 [Definition of Ready](../policies/definition-of-ready.md) 确认规划准入。
+5. 在隔离环境执行 [Development](development.md)，按 [Delivery Safety](../policies/delivery-safety.md) 先验证兼容性和
+   迁移，再更新受影响对象。
 6. 运行构建、单元测试、集成测试、兼容性、迁移和回滚等适用验证。
 7. 执行 [Review](review.md)，更新版本/配置事实、运行手册和剩余风险。
 
@@ -32,9 +38,9 @@
 
 ## 推进条件
 
-- 规划和开发分别通过 [Definition of Ready](../policies/definition-of-ready.md)；
+- 规划和开发分别满足对应准入条件；
 - 供应商文档或版本信息必须可追溯，未知兼容性不能默认为兼容；
-- 数据、配置和交付安全遵循 [Delivery Safety](../policies/delivery-safety.md)；
+- 数据、配置和交付安全满足适用安全边界；
 - 目标状态、兼容性、迁移与回滚均有证据后，Maintenance DoD 才可 `PASS`。
 
 ## 失败状态

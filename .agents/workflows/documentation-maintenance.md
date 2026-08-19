@@ -5,6 +5,11 @@
 接收“记录一下、沉淀一下、保存到项目文档、更新项目知识”等自然语言请求，自动找到正式 Source
 of Truth，优先更新已有内容并维护关联一致性。用户不需要提供文件路径。
 
+## 触发条件
+
+用户请求记录、沉淀、保存或更新正式项目文档或项目知识时进入本 Workflow；仅有代码或业务变更时，按适用实施
+Workflow 路由。
+
 ## 输入
 
 - 用户要记录的事实、决定、设计、操作经验或 Work Item 上下文；
@@ -26,7 +31,9 @@ of Truth，优先更新已有内容并维护关联一致性。用户不需要提
 6. Incident 正文使用 [Postmortem 模板](../templates/postmortem.md) 保存在父 Work Item；
    `docs/postmortems/` 只提炼长期知识，不复制正文。
 7. 检查 Workflow、Policy、架构、系统知识和其他关联引用的一致性。
-8. 输出通过格式/引用检查的最小文档 diff；在相应交付 Phase 和权限可用时再按授权 Commit。
+8. 输出通过格式/引用检查的最小文档 diff；在相应交付 Phase 和权限可用时再按授权 Commit，文档 diff、Commit 或
+   外部交付动作遵循 [Delivery Safety](../policies/delivery-safety.md) 与 [Provider Status](../policies/provider-status.md)
+   的适用规则。
 
 ## 输出
 
@@ -40,8 +47,7 @@ of Truth，优先更新已有内容并维护关联一致性。用户不需要提
 - 不把 `.codex-handoff/` 当作项目正式 Source of Truth 更新；
 - 不创建 `final-v2-new.md` 等重复正文，不在多个位置维护同一事实；
 - 未验证的系统事实不得写成确定事实；重大冲突必须人工决定；
-- Commit/外部交付遵循 [Delivery Safety](../policies/delivery-safety.md) 和
-  [Provider Status](../policies/provider-status.md)。
+- Commit/外部交付仅在相应 Phase、权限与本次能力验证均满足时进行。
 
 ## 失败状态
 
