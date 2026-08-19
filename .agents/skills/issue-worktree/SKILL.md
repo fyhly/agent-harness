@@ -10,6 +10,16 @@ side_effects: create 创建本地 Branch 和 Worktree；inspect 只读；cleanup
 
 # Issue Worktree
 
+## 适用范围
+
+此 Skill 仅供 `target_type: service` 的 Issue 使用。调用方必须先确认
+`target_type=service`；该目标下 `service` 输入为必填，并按下文解析已确认的 Service Repo
+与 Service Worktree。
+
+`target_type: workspace` 的 Issue 不调用本 Skill，不创建 Service Worktree，也不绑定 Service。
+Workspace 目标应按 Workspace 的普通 Git Worktree 流程，从已验证的 `master` 基线分支建立隔离工作树；
+本 Skill 不负责该流程。
+
 ## 调用
 
 ```text
