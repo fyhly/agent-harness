@@ -46,9 +46,11 @@ kebab-case 业务含义。
 ### 1. Preflight
 
 1. 完整读取 [Repository Onboarding Skill](../skills/repository-onboarding/SKILL.md)。
-2. 读取外层 Harness 当前 Branch；若不匹配 `feature/<business-id>`，先从当前已验证的远程 `master` 创建
-   或切换到用户确认的业务分支。业务身份不明确时返回 `ASK_HUMAN`，不得用 Service ID 猜测。
-3. 验证 Service ID 是小写 kebab-case，Repository 是可验证 Git 来源且不含内联凭据或秘密。
+2. 读取外层 Harness 当前 Branch；按 [Delivery Safety](../policies/delivery-safety.md) 核对分支与目标范围；若不匹配
+   `feature/<business-id>`，先从当前已验证的远程 `master` 创建或切换到用户确认的业务分支。业务身份不明确时按
+   [Human Decision](../policies/human-decision.md) 返回 `ASK_HUMAN`，不得用 Service ID 猜测。
+3. 验证 Service ID 是小写 kebab-case，Repository 是可验证 Git 来源且不含内联凭据或秘密；按
+   [Provider Status](../policies/provider-status.md) 对 Git、认证与 Remote 能力逐次 preflight。
 4. 检查 `services.yaml`、目标路径、同一 Repository 的重复映射、外层 Git 状态与认证能力。
 5. 同一 Service 与同一 Repository 是幂等续接；同名不同源、同源不同名或现有路径冲突返回
    `ASK_HUMAN`，流程保持 `BLOCKED`。
@@ -59,7 +61,8 @@ Repository Onboarding Skill 在任何写动作前再次验证 Branch：不匹配
 ### 2. 登记并同步 Repository
 
 1. 调用 Repository Onboarding Skill 的 `onboard` 动作；它在 `services` mapping 中原子登记用户确认的
-   `<service>: <repository>` 并按配置同步目标，不得增加路径、默认分支、Provider 或其他字段。
+   `<service>: <repository>` 并按配置同步目标；按 [Delivery Safety](../policies/delivery-safety.md) 保持原子登记、同步
+   和失败回滚，不得增加路径、默认分支、Provider 或其他字段。
 2. 目标不存在时安全 Clone；目标存在时只允许匹配 Origin、干净、未分叉的默认分支 fast-forward。
 3. 禁止 `reset --hard`、`clean -fd`、rebase、Force、覆盖现有目录、Submodule 或 Gitlink。
 4. 新项目同步失败时按 Skill 契约安全回滚本次新增 mapping；既有配置保持原状。返回 `BLOCKED` 并报告实际
@@ -140,5 +143,6 @@ evidence
 | `BLOCKED` | 来源、认证、路径、Git 状态或部署 Evidence 不完整，不能完成接入 |
 | `ASK_HUMAN` | Service/Repository 冲突或部署方式存在多个合理解释，需要用户决定 |
 | `FAIL` | 已尝试的安全动作异常失败，Evidence 已保留且没有伪造完成状态 |
+| `NOT_CONFIGURED` | 必需外部能力未配置；能力返回该状态，相关动作保持 `BLOCKED` |
 
 Repository 接入 `PASS` 只表示基准项目与稳定部署说明已接入，不表示项目已构建、测试、交付或部署成功。
