@@ -9,7 +9,8 @@
 - 已通过 Development Ready 的 [Issue](../templates/issue.md) 和
   [Plan](../templates/plan.md)；
 - 父 Work Item 的验收标准、决策和适用 ADR；
-- 目标 Service 的真实 [`repos/<service>/`](../../repos/README.md) 基准；
+- `target_type: service` 的目标 Service 真实 [`repos/<service>/`](../../repos/README.md) 基准；`target_type: workspace` 不绑定
+  Service、无需 Service Repo；
 - Work Item 类型、ID、含语义后缀的 Issue ID 和 `target_type`，用于确定 Branch 与适用的隔离方式；
 - `target_type: service` 继续使用目标 Service 的真实 Repo、Service Worktree 和 Issue Worktree Skill；
   `target_type: workspace` 不绑定 Service、不调用 Service Worktree Skill，在 `master` 基线隔离；两类目标共享本 Workflow
