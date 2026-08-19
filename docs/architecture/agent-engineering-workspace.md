@@ -164,99 +164,38 @@ agent-harness/
 它不是 Submodule，也不直接承载 Work Item 修改。运行时 Repo 由外层 `.gitignore` 排除，避免外层
 Repository 收录嵌套 Repo 或 Gitlink。
 
-纯接入已有 Repository 是 Workspace 基础操作，不创建 Work Item、Issue、Plan 或 Release：
+纯 Repository 接入是独立的 Workspace 基础能力，不创建 Work Item、Issue、Plan 或 Release；其配置、基准
+视图和 Runbook 路由由 [`Repository Onboarding Workflow`](../../.agents/workflows/repository-onboarding.md)、
+[`docs/system/README.md`](../system/README.md) 和 `docs/system/services.yaml` 定义。
 
-```text
-用户确认 Service + Repository
-→ services.yaml
-→ Repository Onboarding
-→ repos/<service>/
-→ docs/runbooks/<service>-deployment.md
-```
+Service 与 Workspace 是两类不同的执行目标：Service 目标使用已确认 Repository 的独立开发区；Workspace
+目标面向外层 Agent Harness，不绑定 Service，使用从已验证 `master` 基线创建的 Issue Branch，不在
+`repos/<service>/` 中实施。两类目标的隔离、Branch、Worktree、清理和任务外文件保护统一以
+[`Delivery Safety`](../../.agents/policies/delivery-safety.md) 为准，具体 Worktree 动作按适用
+[`Issue Worktree Skill`](../../.agents/skills/issue-worktree/SKILL.md) 路由。
 
-配置只含 Service ID 与 Repository；本地路径固定为 `repos/<service>/`，默认分支来自 Remote HEAD，
-Runbook 路径固定为 `docs/runbooks/<service>-deployment.md`。接入只允许安全 Clone、匹配 Origin 的干净默认
-分支 fast-forward 与只读检查；部署方式必须来自真实项目文件、Provider 只读 Evidence 或用户确认，并固定
-记录项目与目标、环境与流水线、部署步骤、部署后验证、回滚与人工边界五部分。缺少可信部署方式时整体
-接入 `BLOCKED`，不创建占位 Runbook，也不执行构建、测试、PR 或部署。
-
-实际开发按 `worktrees/<work-item-id>/<issue-id>-<service>/` 隔离。同一 Work Item、同一 Service
-允许多个 Issue，各自使用 `<type>/<issue-topic>` Branch 和独立 Worktree；`issue-topic` 直接取自
-`ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>` 的语义后缀，不包含 Work Item ID、Issue 序号或
-Service ID。创建、检查和安全清理由
-[Issue Worktree Skill](../../.agents/skills/issue-worktree/SKILL.md) 完成；操作必须幂等，拒绝路径或
-符号链接越界，有未提交变更（dirty）的 Worktree 默认不得清理，且不使用 `--force` 或删除 Branch。
-
-本地闭环固定为：
-
-```text
-Requirement
-→ Analysis
-→ Issue
-→ Plan
-→ Branch
-→ Worktree
-→ Code + Tests
-→ Troubleshooting
-→ Self Review
-→ LOCAL_READY
-```
-
-`LOCAL_READY` 必须有 Branch/HEAD/Worktree 关联、分层测试和开发者自审证据；它不以 PR、CI 或
-独立 Review 为前置，也不表示 Git 交付完成。
+阶段顺序、本地实现与 `LOCAL_READY` 的判定由适用 Workflow 定义；本架构只保留 Multi-Repo、Repository
+边界和 Workspace/Service 隔离模型，不重复 Workflow 步骤或 Policy 条款。
 
 ## 7. Git Delivery
 
-在 `LOCAL_READY` 之后执行固定交付链：
+Git 交付是 `LOCAL_READY` 之后的独立边界，以当前提交、远端、PR/MR、CI、独立 Review 和
+`READY_TO_MERGE` Evidence 形成可审阅结果。Commit/Push、PR/CI/Review 的顺序、范围、失败回路和
+Provider 选择分别由 [`Delivery Safety`](../../.agents/policies/delivery-safety.md)、
+[`Git Delivery Skill`](../../.agents/skills/git-delivery/SKILL.md) 与适用的
+[`Review Workflow`](../../.agents/workflows/review.md) 定义。
 
-```text
-LOCAL_READY
-→ Commit
-→ Push
-→ Draft PR
-→ required CI
-→ 独立 Reviewer Loop
-→ READY_TO_MERGE
-```
-
-[Git Delivery Skill](../../.agents/skills/git-delivery/SKILL.md) 只负责精确 Issue Worktree 的 Commit、
-检查和非 Force Push；[GitHub Delivery Skill](../../.agents/skills/github-delivery/SKILL.md) 通过
-`github-cli` 创建或检查 Draft PR，并读取真实 required CI 与 Review 状态。两类 Provider 与每次动作
-结果分开记录；工具、认证、目标或证据未配置时，能力返回 `NOT_CONFIGURED` 或 `BLOCKED`。
-
-CI 失败必须走 Evidence → Reproduce → Root Cause → Fix → Local Verify → Commit → Push → CI Again。
-`CHANGES_REQUESTED` 必须修复、测试、再次 Commit/Push、CI 和复审。新 SHA 会使旧 CI 与 Review
-Evidence 失效。
-
-`READY_TO_MERGE` 要求本地 Commit SHA、远端 Head SHA 和 PR Head SHA 一致，PR 关联正确，当前
-required CI 全部 `PASS`，独立 Review `APPROVED` 且没有未解决阻塞项。该状态不等于 Merge 授权，
-Agent 不执行 Merge 或自动合并；最终重要 Merge Approval 保留给人工。
+交付 Provider 由 `docs/system/services.yaml` 的实际 Repository 来源和每次 preflight 决定，不由架构或
+根入口固定为某个 Provider。`READY_TO_MERGE` 只是当前 SHA 的交付结果模型，不是 Merge 授权；人工 Merge
+仍由当前任务中的明确人工决定完成。
 
 ## 8. Environment Promotion 与 Release
 
-在人工 Merge 决定和已验证的默认分支 Commit 之后执行固定发布链：
-
-```text
-人工 Merge 与已验证默认分支 Commit
-→ Build Once
-→ 不可变 Artifact Digest
-→ Daily Gate
-→ Staging Gate
-→ 本次 Production 人工批准
-→ Production Gate
-→ Health + Smoke + Technical Metrics + Error Rate + Business Result + Stability Window
-→ RELEASED | ROLLED_BACK | FAIL | BLOCKED
-```
-
-Daily、Staging 和 Production 必须使用同一 Artifact Digest；任何重建都开始新的推进链。环境只能逐级
-推进，Production Approval 不能由历史批准、默认配置或 Agent 推断代替。Deploy 成功只是一项动作证据，
-不能代替发布后验证；触发回滚条件时必须停止推进，执行获准回滚并验证恢复，Release 仍不得标为成功。
-
-[Promotion Workflow](../../.agents/workflows/promotion.md)、
-[Release Workflow](../../.agents/workflows/release.md) 和
-[Environment Gates](../../.agents/policies/environment-gates.md) 定义该链路的推进条件。Provider 适配器只在
-真实服务和平台信息齐备，并能验证端点、身份、目标、动作与 Evidence 后按具体 Provider 接入；不提前创建
-通用、占位或模拟适配器。CLI 存在或部分认证可用都不足以证明能力已配置。
+人工 Merge 和已验证默认分支 Commit 之后，发布使用一次构建产生的不可变 Artifact，并按 Daily、Staging、
+Production 的环境边界逐级推进；Production 需要本次绑定范围的人工批准，发布后还需完成验证和稳定观察。
+Artifact、环境、回滚和验证的具体准入条件分别由 [`Promotion Workflow`](../../.agents/workflows/promotion.md)、
+[`Release Workflow`](../../.agents/workflows/release.md) 和 [`Environment Gates`](../../.agents/policies/environment-gates.md)
+定义。本架构只保存不可变 Artifact、逐级环境和人工决策的系统边界，不保存某次 Provider、环境或发布状态。
 
 ## 9. 能力与 Provider 状态的归属
 
