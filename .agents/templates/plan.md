@@ -5,7 +5,7 @@
 - 问题单：`<相对链接>`
 - 父工作项：`<相对链接>`
 - 服务：`<已确认服务>`
-- 状态：`<状态>`
+- 状态：`<DRAFT|READY|IN_PROGRESS|BLOCKED|DONE|CANCELLED>`（与 Issue 共享 [`work/README.md`](../../work/README.md) 的唯一状态取值域）
 - 负责人：`<负责人>`
 - 更新日期：`<YYYY-MM-DD>`
 
