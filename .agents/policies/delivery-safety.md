@@ -32,9 +32,9 @@
 - 安全清理默认拒绝有未提交变更（dirty）的 Worktree；禁止使用 `--force` 绕过，禁止删除 Branch，
   也不得清理未登记、不属于精确目标的目录；
 - 清理前后的状态、HEAD 和登记关系必须形成证据；失败时保留工作区，不以手工删除目录替代。
-- Issue 已完成 Commit、Push 并建立对应 PR/MR 后，必须清理其精确 Worktree 才能完成交接：Service 目标使用
-  Skill 的安全清理，Workspace 目标使用普通 `git worktree remove`；两者都只清理已确认 clean、已登记的目标，
-  不使用 `--force`，不删除 Branch。
+- 仅在对应 PR/MR 已由人工 Merge，且已用平台状态与目标分支的当前 Evidence 确认合并完成后，才可清理其精确
+  Worktree；Service 目标使用 Skill 的安全清理，Workspace 目标使用普通 `git worktree remove`；两者都只清理
+  已确认 clean、已登记的目标，不使用 `--force`，不删除 Branch。
 
 ## 变更安全
 
