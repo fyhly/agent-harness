@@ -5,6 +5,11 @@
 用可验证证据修复“现有行为偏离明确预期”的普通缺陷。核心链路是证据 → 复现 → 根因 →
 回归测试 → 修复，而不是猜测后直接改代码。
 
+## 触发条件
+
+当问题不是需要立即止血的活跃 [Incident](incident.md)，且已确认现有行为偏离明确预期时，进入本 Bug
+Workflow；分类依据来自 [Intake](intake.md)。
+
 ## 输入
 
 - 按 [Bug 模板](../templates/bug.md) 记录的预期行为与实际行为；
@@ -20,10 +25,12 @@
    定位根因后停止；此时不修改代码或测试。
 4. 为已确认根因创建或更新属于该 Bug 的 [Issue](../templates/issue.md)，通过
    [Planning](planning.md) 补全 [Plan](../templates/plan.md)、回归测试和回滚要求。
-5. Issue 通过 Development Ready 后进入 [Development](development.md)：先添加能暴露同一根因的
-   回归测试，再做最小根因修复，不混入无关重构。
+5. Issue 通过 Development Ready 后进入 [Development](development.md)：进入前 Issue 与 Plan 必须通过
+   [Definition of Ready](../policies/definition-of-ready.md)，实现受 [Delivery Safety](../policies/delivery-safety.md)
+   约束；先添加能暴露同一根因的回归测试，再做最小根因修复，不混入无关重构。
 6. 分层运行原失败测试、相关测试、模块测试、适用集成测试和场景验证，取得 `LOCAL_READY` 证据。
-7. 在后续交付能力可用时执行 [Review](review.md)，更新 Bug 证据和相关 Source of Truth。
+7. 在后续交付能力可用时执行 [Review](review.md)，更新 Bug 证据和相关 Source of Truth；完成证据按
+   [Definition of Done](../policies/definition-of-done.md) 判定。
 
 ## 输出
 
@@ -35,9 +42,7 @@
 ## 推进条件
 
 - 修复前必须有复现或足以证明根因的等价证据；
-- 代码修改前，Issue 与 Plan 必须通过 [Definition of Ready](../policies/definition-of-ready.md)；
-- 不得通过删除/Skip 测试、弱化断言、吞异常或不合理 Timeout 制造成功；
-- 完成必须通过 Bug 条目的 [Definition of Done](../policies/definition-of-done.md)。
+- 实现与测试安全边界遵循 [Delivery Safety](../policies/delivery-safety.md)。
 
 ## 失败状态
 
