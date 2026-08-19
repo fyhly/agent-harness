@@ -6,6 +6,11 @@
 `Daily → Staging → Production` 相邻推进。能力状态、每次动作结果和 Environment Gate 分开记录；
 任何必需 Provider 未配置、动作失败或证据不完整时停止，不推断成功。
 
+## 触发条件
+
+父 Work Item 已有归属 Release、人工 Merge 已完成且默认分支 Commit 可确认，并需要按
+`Daily → Staging → Production` 逐级推进时进入 Promotion；不替代 Release Workflow 或 Production Approval。
+
 ## 输入
 
 - 父 Work Item 中使用 [Release 模板](../templates/release.md) 的 Release 记录；
@@ -27,8 +32,9 @@
    Release 与 Merge Evidence，不由 Agent 执行或推断 Merge。
 3. 对该 Commit 只调用一次已配置的 Build 能力，记录 Build Provider、Run ID、时间和动作结果；成功后由
    Artifact 能力返回不可变 Digest 及可追溯证据。Build 或 Artifact 动作未实际 `PASS` 时停止。
-4. 使用同一 Digest 按 [Environment Gates](../policies/environment-gates.md) 执行相邻推进：先 Daily，
-   Daily `PASS` 后才可 Staging，Staging `PASS` 后才可申请 Production；任何重建都开始新的推进链。
+4. 使用同一 Digest 按 [Environment Gates](../policies/environment-gates.md) 和
+   [Delivery Safety](../policies/delivery-safety.md) 执行相邻推进：先 Daily，Daily `PASS` 后才可 Staging，
+   Staging `PASS` 后才可申请 Production；任何重建都开始新的推进链。
 5. 每个环境分别记录所有 `REQUIRED` 的 Deployment、Environment Testing、Logs、Metrics、Tracing 和
    Database Read-only 动作。Logs、Metrics、Tracing 各自记录精确目标、时间窗、查询或 Run ID、结果和
    Evidence；Database Read-only 先验证精确 endpoint、database、schema、只读身份与有界查询，拒绝写
@@ -62,22 +68,15 @@
 ## 推进条件
 
 - 严格遵循相邻环境顺序和 Build Once，同一推进链的 Artifact Digest 不变；
-- 交付和回滚遵循 [Delivery Safety](../policies/delivery-safety.md)；
 - `CONFIGURED` 只允许尝试动作；动作和 Gate 必须各自有当前目标的 `PASS` Evidence；
 - 不存在 Emergency Release 快捷通道，Production 默认需要人工批准；
 - 未验证真实 Provider 之前不创建 Provider 专用适配器。
 
-## 结果状态
+## 失败状态
 
 - `BLOCKED`：适用性、Artifact、上游 Gate、Provider 能力、权限、人工批准或 Evidence 缺失。
 - `FAIL`：部署、测试、迁移、验证或回滚失败；停止推进并排障或安全恢复。
 - `ROLLED_BACK`：已回滚到上一已验证 Digest 且恢复验证通过；不等于 `RELEASED`。
 - `RELEASED`：仅 Production Gate 全部 `PASS` 后成立。
 - `ASK_HUMAN`：需要 Production Approval 或动作超出已批准的发布/回滚授权；Workflow 保持 `BLOCKED`。
-
-## 当前 Provider 基线
-
-当前未验证面向本 Workspace 精确服务与环境目标的 Artifact、Build、Deployment、Environment Testing、
-Logs、Metrics、Tracing 和 Database Read-only Provider、endpoint、目标身份与平台动作 Evidence，所列能力均为
-`NOT_CONFIGURED`。因此任何真实 Promotion 请求必须记录动作 `NOT_CONFIGURED`、Workflow `BLOCKED`；
-不得调用 Provider 或返回 Gate `PASS`。
+- `NOT_CONFIGURED`：必需 Provider 能力未配置；能力返回该状态，依赖 Gate 保持 `BLOCKED`。
