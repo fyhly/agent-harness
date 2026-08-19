@@ -15,14 +15,7 @@
 | [Human Decision](human-decision.md) | Agent 自主决策与必须询问用户的边界 |
 | [Subagent Coordination](subagent-coordination.md) | Subagent 分派、隔离、结果验收和失败回收边界 |
 
-## 应用顺序
-
-1. 先应用 [Delivery Safety](delivery-safety.md)、[Human Decision](human-decision.md)；需要分派时再应用
-   [Subagent Coordination](subagent-coordination.md)。
-2. 进入工作前检查 [Definition of Ready](definition-of-ready.md)。
-3. 涉及外部能力时检查 [Provider Status](provider-status.md)。
-4. 环境推进时逐级检查 [Environment Gates](environment-gates.md)。
-5. 声明完成前检查 [Definition of Done](definition-of-done.md)。
+任何实施任务在 Intake 前必须完整读取 [Human Decision](human-decision.md)；此处只保留该唯一元约束的链接，不复制正文。
 
 ## 判定规则
 
