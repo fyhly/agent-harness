@@ -110,6 +110,28 @@ Markdown 产物中，不在 YAML 中复制正文。类型主记录模板中的 I
 是 Gate、Workflow、Issue 或 Release 结果，不是父 Work Item 的 `status` 值。外部能力
 `NOT_CONFIGURED` 时，依赖它的 Work Item 应保持 `BLOCKED`，不能写成 `DONE`。
 
+## Issue 与 Plan 状态及派生进度
+
+Issue 与 Plan 复用以下六值生命周期状态。本节是两类子产物状态语义和进度规则的唯一权威来源；父 Work Item 的
+`status.yaml` 仍只保存父级生命周期状态。
+
+| 值 | Issue 含义 | Plan 含义 |
+| --- | --- | --- |
+| `DRAFT` | 已从父级拆出，范围或验收标准仍在补充，同名 Plan 未就绪 | 方案正在编写，尚未通过 Development Ready |
+| `READY` | Development Ready 已有 `PASS` 证据，可进入实现 | 方案已覆盖技术、测试、迁移、回滚与完成判据 |
+| `IN_PROGRESS` | 正在实现或正在 Review 循环中 | 实现期间随偏差更新中 |
+| `BLOCKED` | 缺少输入、决定、权限、能力或上游 Issue 结果 | 缺少方案所需证据或依赖结论 |
+| `DONE` | 交付实现完成条件已满足 | 方案已被实现覆盖且无未决偏差 |
+| `CANCELLED` | 明确取消，理由与未执行事项已记录 | 对应 Issue 取消 |
+
+`LOCAL_READY`、`READY_TO_MERGE`、`PASS`、`FAIL`、`ASK_HUMAN` 和 `NOT_CONFIGURED` 是 Gate 或动作结果，不进入
+Issue/Plan 状态字段；它们继续记录在 Issue 的「执行引用」各字段中。`RELEASED` 和 `ROLLED_BACK` 是 Release 结果，
+也不进入 Issue/Plan 状态字段。
+
+总进度按父 Work Item 下 `issues/` 中的真实 Issue 实例机械派生：`DONE` Issue 数 / Issue 总数，并可同时按六种状态
+分类计数。当前 Issue 由对应的 `issues/<ISSUE-ID>.md` 及其同名 Plan 的正式状态确定；不在 `status.yaml` 中保存当前
+Issue 指针、总进度或重复状态。没有 Issue 时记录 Issue 总数为 `0`，不创建占位进度字段。
+
 ## Work Item 内的正式来源（Source of Truth）
 
 | 信息 | 正式来源 |

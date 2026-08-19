@@ -5,8 +5,9 @@
 - 标识（ID）：`ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>`
 - 父工作项：`<相对链接>`
 - 工作项类型：`<Requirement|Bug|Incident|Tech Debt|Maintenance>`
-- 服务：`<一个已确认服务>`
-- 状态：`<状态>`
+- 目标类型（target_type）：`<workspace|service>`
+- 服务：`<target_type=service 时填一个已确认 Service；target_type=workspace 时填 NOT_APPLICABLE>`
+- 状态：`<DRAFT|READY|IN_PROGRESS|BLOCKED|DONE|CANCELLED>`（取值和 Issue/Plan 语义以 [`work/README.md`](../../work/README.md) 为准）
 - 负责人：`<负责人>`
 
 ## 目标
@@ -51,8 +52,8 @@
 
 - 方案：`<相对链接或 PENDING>`
 - 决定或 ADR：`<相对链接或 NONE>`
-- 分支（Branch）：`<引用或 NOT_CREATED>`
-- 工作树（Worktree）：`<引用或 NOT_CREATED>`
+- 分支（Branch）：`<service：按 Service 约定；workspace：基于 master 的 feature/<issue-topic> 分支>`
+- 工作树（Worktree）：`<service：Service Issue Worktree；workspace：NOT_APPLICABLE（不创建 Service Worktree）>`
 - 本地提交（Commit）：`<完整 SHA 或 NOT_CREATED>`
 - 推送（Push）：`<Remote、Branch、远端 SHA、时间、结果或 NOT_RUN>`
 - 拉取请求（PR / MR）：`<编号和 URL、Head、Base、Head SHA 或 NOT_CREATED>`
