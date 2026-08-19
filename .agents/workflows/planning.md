@@ -14,6 +14,11 @@ Plan。Planning 回答“如何做和如何证明完成”，不执行代码、�
 - 验收标准、范围、非目标、约束、风险和已知依赖；
 - 架构、系统知识、设计文档、ADR、真实代码和现有惯例等可用证据；
 - 已确认 [Decision](../templates/decision.md) 及未决问题。
+- 执行目标按 `target_type` 区分：`service` 绑定 `services.yaml` 中已确认的 Service；`workspace` 不绑定 Service，目标为 Agent Harness/master 基线且不创建 Service Worktree；两者共享 Planning、DoR 和 Review 契约。
+
+## 触发条件
+
+已通过 [Intake](intake.md) 且已有父 Work Item 需要拆分 Issue/Plan 时进入 Planning；沿用既有上游路由，不在此重复分类。
 
 ## 流程
 
@@ -33,7 +38,7 @@ Plan。Planning 回答“如何做和如何证明完成”，不执行代码、�
 
 ## 输出
 
-- 属于父 Work Item 的 Issue 清单、依赖图和目标 Service；
+- 按 `target_type` 输出：`service` 目标报告已确认 Service；`workspace` 目标报告 Workspace/master 基线且 `service: NOT_APPLICABLE`；两者均包含属于父 Work Item 的 Issue 清单和依赖图。
 - 每个 Issue 的完整 Plan、测试策略、迁移/回滚和风险；
 - 验收标准到 Issue、测试和 DoD 的追踪关系；
 - 决策记录、ADR 引用、DoR 结果和下一动作。
