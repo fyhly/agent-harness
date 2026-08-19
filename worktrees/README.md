@@ -14,13 +14,13 @@ worktrees/<work-item-id>/<issue-id>-<service>/
 | Work Item 类型 | 分支前缀 | 完整格式 |
 | --- | --- | --- |
 | Requirement | `feature/` | `feature/<issue-topic>` |
-| Bug | `fix/` | `fix/<issue-topic>` |
-| Incident | `hotfix/` | `hotfix/<issue-topic>` |
-| Tech Debt | `refactor/` | `refactor/<issue-topic>` |
-| Maintenance | `chore/` | `chore/<issue-topic>` |
+| Bug | `feature/` | `feature/<issue-topic>` |
+| Incident | `feature/` | `feature/<issue-topic>` |
+| Tech Debt | `feature/` | `feature/<issue-topic>` |
+| Maintenance | `feature/` | `feature/<issue-topic>` |
 
 `issue-topic` 直接取自 Issue ID 的语义后缀。例如 `ISSUE-001-retry-sandbox-start` 对应
-`<type>/retry-sandbox-start`。Work Item ID、完整 Issue ID 和 Service ID 继续决定 Worktree 路径与归属；
+`feature/retry-sandbox-start`。Work Item ID、完整 Issue ID 和 Service ID 继续决定 Worktree 路径与归属；
 Work Item ID、Issue 序号和 Service ID 不进入 Branch 名。同一 Service 不得为不同 Issue 复用同一语义后缀。
 
 ## 操作规则

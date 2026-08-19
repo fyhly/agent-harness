@@ -83,8 +83,8 @@ Worktree: worktrees/<work-item>/<issue>-<service>/
 Branch:   <type>/<issue-topic>
 ```
 
-类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
-`MAINT → chore`。
+类型映射为 `REQ → feature`、`BUG → feature`、`INC → feature`、`DEBT → feature`、
+`MAINT → feature`。
 
 Branch 的 `issue-topic` 直接取自 Issue ID 的语义后缀。Work Item ID、Issue 序号和 Service ID 不进入
 Branch 名；Git Delivery 不接受第二份主题输入，因此不能在交付阶段改名。
