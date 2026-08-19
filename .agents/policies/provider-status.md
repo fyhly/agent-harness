@@ -39,6 +39,16 @@ Tracing）和 Database Read-only 等外部能力的真实状态，并把能力 p
 
 `NOT_APPLICABLE` 是适用性，不是 Provider 能力状态或动作成功结果。
 
+## Repository 来源与逐次 preflight
+
+涉及 Service 的外部动作先从 `docs/system/services.yaml` 读取该 Service 的实际 Repository 来源，再按本次精确
+Repository、Remote、Branch/Head/Base/SHA、Provider、endpoint/Host 和身份执行 preflight。`target_type: workspace`
+不伪造 Service 或 Provider 来源。GitHub 不是默认 Provider；Provider 选择必须由实际 Repository 来源和本次
+preflight Evidence 决定。
+
+来源、能力、endpoint/Host 或身份无法验证时，按 `NOT_CONFIGURED` 或 `BLOCKED` 记录并停止依赖该能力的动作；
+不能把一次动作结果或旧 Evidence 写成后续动作的能力状态。
+
 Observability 不能作为一个模糊的整体跳过：Logs、Metrics、Tracing 必须分别判定适用性、做 preflight，
 并记录精确目标、查询时间窗、查询或 Run ID 和 Evidence。任一 `REQUIRED` 子能力未配置时，其动作记为
 `NOT_CONFIGURED`，依赖 Gate 为 `BLOCKED`；Production 技术指标与错误率必须来自真实 Metrics Evidence。
@@ -67,34 +77,3 @@ Evidence 才必须同时包含 Release、Commit、Artifact Digest 和目标环�
 平台原生命令与规则。Database Read-only 还必须验证精确 endpoint、database、schema、只读身份和有界
 查询；拒绝写语句、可能产生事务副作用的语句或未脱敏结果。不能证明只读边界或适用性未知时为
 `BLOCKED`。没有 Provider Evidence 时不选择策略、不拼装命令、不执行查询，也不模拟成功。
-
-## GitHub Provider 基线
-
-[GitHub Delivery](../skills/github-delivery/SKILL.md) 对 `github-cli` 做逐次 preflight。必须验证 `gh`
-存在、当前 Host 认证有效、目标 Repository 可访问，以及 Remote、Head、Base 和 SHA 关联一致，才可将
-对应能力标为 `CONFIGURED`；Draft PR、required CI 和 Review 动作仍分别产生动作 Evidence。
-
-当前本地 preflight 未找到 `gh`，因此 `github-cli` 是 `NOT_CONFIGURED`。认证、Repository、PR、CI
-与 Review 不能验证，依赖链保持 `BLOCKED`。一次性本地 bare Remote 只证明本地 `git push` 行为，
-不能作为 GitHub Provider 成功 Evidence。
-
-## 环境 Provider 基线
-
-当前未验证面向本 Workspace 精确服务与环境目标的 Artifact、Build、Deployment、Environment Testing、
-Logs、Metrics、Tracing 或 Database Read-only Provider、endpoint、目标身份与平台动作 Evidence，能力
-状态如下：
-
-| 能力 | 当前状态 | Provider | Endpoint | 当前动作记录 |
-| --- | --- | --- | --- | --- |
-| Artifact | `NOT_CONFIGURED` | `null` | `null` | `NOT_CONFIGURED`（未调用） |
-| Build | `NOT_CONFIGURED` | `null` | `null` | `NOT_CONFIGURED`（未调用） |
-| Deployment | `NOT_CONFIGURED` | `null` | `null` | `NOT_CONFIGURED`（未调用） |
-| Environment Testing | `NOT_CONFIGURED` | `null` | `null` | `NOT_CONFIGURED`（未调用） |
-| Logs | `NOT_CONFIGURED` | `null` | `null` | `NOT_CONFIGURED`（未调用） |
-| Metrics | `NOT_CONFIGURED` | `null` | `null` | `NOT_CONFIGURED`（未调用） |
-| Tracing | `NOT_CONFIGURED` | `null` | `null` | `NOT_CONFIGURED`（未调用） |
-| Database Read-only | `NOT_CONFIGURED` | `null` | `null` | `NOT_CONFIGURED`（未调用） |
-
-因此当前 Build、环境推进、环境测试、可观测查询和数据库只读查询均不得执行；Promotion 与 Release
-保持 `BLOCKED`。解除阻塞需要提供真实配置并针对精确目标重新 preflight，不能复用本段说明作为动作
-Evidence。

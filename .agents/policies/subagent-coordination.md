@@ -15,8 +15,15 @@
 - 独立任务并行、依赖任务串行；
 - 是否使用独立 Git Worktree 进行写入。
 
-不要建立固定的 Provider/Role 映射。Agent 应根据任务复杂度、上下文规模、Provider 当前状态、可用工具、
-结果独立性和成本自行判断；用户明确禁止或限制时服从用户。
+不要建立固定的 Provider/Role/Model 映射。Agent 应根据任务复杂度、上下文规模、本次 Provider preflight、可用工具、
+结果独立性和成本自行判断；用户明确禁止或限制时服从用户。每次调用前先按 [Provider Status](provider-status.md)
+确认精确目标、入口、身份、权限和所需能力；无法验证时返回 `NOT_CONFIGURED` 或 `BLOCKED`，不静默切换 Provider。
+
+能力档位只描述本次任务需要的能力，不绑定具体模型或 Provider：
+
+- 规划与分析：拆解范围、读取证据并返回可核对结论；
+- 有界执行：在指定 Worktree 内完成明确文件范围和验证；
+- 独立 Review：不接收预期结论，独立核对 Diff、Plan、测试与 Evidence。
 
 ## 适合使用的情况
 
@@ -50,7 +57,7 @@
 
 ## Claude Code
 
-先检查：
+先按 [Provider Status](provider-status.md) 完成本次 preflight，再检查：
 
 ```bash
 claude --version
@@ -69,7 +76,7 @@ Worktree 启动，不在其他会话正在使用的目录运行。
 
 ## Qoder CLI
 
-先检查：
+先按 [Provider Status](provider-status.md) 完成本次 preflight，再检查：
 
 ```bash
 qodercli --version
@@ -85,6 +92,20 @@ qodercli -p --output-format json "<任务说明>"
 需要控制工具、权限、模型、输出长度、Agent 或 Worktree 时，由父 Agent 根据当前任务选择 `--tools`、
 `--permission-mode`、`--model`、`--max-output-tokens`、`--agent`、`--agents`、`--worktree` 等参数。
 不得因为某个 Provider 失败就静默换 Provider；先保留失败证据，再决定重试、切换或停止。
+
+## Codex CLI
+
+先按 [Provider Status](provider-status.md) 对 Codex CLI 执行本次 preflight，确认入口、认证/权限、目标 Worktree、
+所需能力和输出 Evidence；任何一项未知按 `NOT_CONFIGURED` 或 `BLOCKED` 处理，不假定可用。
+
+非交互调用：
+
+```bash
+codex exec "<任务说明>"
+```
+
+调用时由父 Agent 根据能力档位和任务范围选择受支持的输出或工具参数；长期 Policy 不固化模型名、额度、二进制
+路径、版本或当前 Provider 结论。代码写入仍从独立 Worktree 启动，不在其他会话正在使用的目录运行。
 
 ## 写入与安全
 
