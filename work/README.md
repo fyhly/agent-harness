@@ -62,8 +62,11 @@ Work Item 建立引用。
 
 Issue、Plan、Decision 和 Release 都是父 Work Item 的子产物，不是全局对象。
 
-1. Issue 必须位于父级 `issues/`，并在元数据中引用该父 Work Item；一个 Issue 只负责一个已确认
-   Service，但同一父级、同一 Service 可以拆多个 Issue。
+1. Issue 必须位于父级 `issues/`，并在元数据中引用该父 Work Item；其父子归属按 `target_type` 区分：
+   - `service` Issue 只负责一个已确认 Service，元数据中的 `service` 必须填写该 Service；同一父级、同一
+     Service 可以拆多个 Issue。
+   - `workspace` Issue 面向 Workspace 本身，元数据中的 `service` 固定为 `NOT_APPLICABLE`，不绑定 Service，
+     也不创建 Service Worktree；其分支和工作树字段遵循 Workspace 级规则，不套用 Service 约束。
 2. Plan 只能对应一个同名 Issue：`issues/<ISSUE-ID>.md` 与 `plans/<ISSUE-ID>.md` 使用完全相同的
    `<ISSUE-ID>`，Plan 必须反向引用同一 Issue 和父级。`plans/overview.md` 只记录依赖图和全局顺序，
    不替代任何 Issue Plan。
