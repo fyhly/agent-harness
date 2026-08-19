@@ -61,8 +61,8 @@ Documentation Maintenance 贯穿所有阶段。
 [策略索引](../policies/README.md)：未知、跳过和未配置都不能解释为成功。
 
 Promotion 和 Release 已接线 Build Once、同一 Artifact、逐级环境 Gate、Production 人工批准、发布后
-验证与回滚。GitHub `github-cli` 仍为 `NOT_CONFIGURED`，GitHub 外部交付
-Gate 保持 `BLOCKED`；Artifact、Build、Deployment、Environment Testing、Observability 与
-Database Read-only Provider 也均为 `NOT_CONFIGURED`，Daily、Staging 和 Production Gate 均为
-`BLOCKED`。协议就绪不表示真实发布成功，当前不执行 Production，也不创建占位 Provider 适配器或
-伪造 `PASS`。
+验证与回滚；Production 动作继续需要本次人工批准。各项能力、Provider、Endpoint 与 Environment Gate
+的适用性和动作结果均由 [Provider Status](../policies/provider-status.md)、
+[Environment Gates](../policies/environment-gates.md) 以及每次任务按当前目标执行的 preflight/Evidence
+确定。未知、未配置、未执行或空结果不得解释为 `PASS`；协议就绪不表示真实发布成功，也不创建占位 Provider
+适配器或伪造 `PASS`。
