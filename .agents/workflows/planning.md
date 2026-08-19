@@ -38,7 +38,7 @@ Plan。Planning 回答“如何做和如何证明完成”，不执行代码、�
 
 ## 输出
 
-- 属于父 Work Item 的 Issue 清单、依赖图和目标 Service；
+- 按 `target_type` 输出：`service` 目标报告已确认 Service；`workspace` 目标报告 Workspace/master 基线且 `service: NOT_APPLICABLE`；两者均包含属于父 Work Item 的 Issue 清单和依赖图。
 - 每个 Issue 的完整 Plan、测试策略、迁移/回滚和风险；
 - 验收标准到 Issue、测试和 DoD 的追踪关系；
 - 决策记录、ADR 引用、DoR 结果和下一动作。
