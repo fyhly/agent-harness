@@ -18,10 +18,10 @@ ISSUE_RE = re.compile(r"^ISSUE-[0-9]{3,}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 BRANCH_TYPES = {
     "REQ": "feature",
-    "BUG": "fix",
-    "INC": "hotfix",
-    "DEBT": "refactor",
-    "MAINT": "chore",
+    "BUG": "feature",
+    "INC": "feature",
+    "DEBT": "feature",
+    "MAINT": "feature",
 }
 
 
