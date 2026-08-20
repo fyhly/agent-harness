@@ -63,7 +63,7 @@
 - 决定或 ADR：`<相对链接或 NONE>`
 - Local Verify：`<命令、结果与时间或 NOT_RUN>`
 - Commit：`<完整 SHA 或 NOT_CREATED>`
-- Independent Review：`<安全 Reviewer identity、APPROVED|CHANGES_REQUESTED|BLOCKED、Head SHA、attempt、canonical receipt: reviews/<issue>/attempt-<attempt>-<sha>.json、非空证据或 NOT_RUN>`
+- Independent Review：`<安全 Reviewer identity、APPROVED|CHANGES_REQUESTED|BLOCKED、Head SHA、attempt、非空证据或 NOT_RUN；此处仅为非权威投影，Push authorization 由 Git Delivery local gate ledger 持有>`
 - Push：`<Remote、Branch、远端 SHA、时间、结果或 NOT_RUN>`
 - PR / CI：`<编号、URL、Head SHA、Provider Evidence 或 NOT_RUN>`
 - Formal Testing：`<Tester、Head SHA、命令/结果引用或 NOT_RUN>`

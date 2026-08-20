@@ -5,7 +5,7 @@ description: 在固定 Issue Worktree 中检查状态、提交已暂存变更，
 owner: agent-engineering-workspace
 provider: git-cli
 provider_required: true
-side_effects: inspect 只读；commit 创建一个本地 Commit；push 设置匹配的 Upstream 并更新一个同名远端 Branch
+side_effects: inspect 只读；commit 创建本地 Commit；authorize-review 在 Git common-dir 原子创建 0600 local gate entry；push 设置匹配 Upstream 并更新同名远端 Branch
 ---
 
 # Git Delivery
@@ -17,7 +17,7 @@ side_effects: inspect 只读；commit 创建一个本地 Commit；push 设置匹
 ## 调用
 
 ```text
-python3 .agents/skills/git-delivery/scripts/git_delivery.py <inspect|commit|push> \
+python3 .agents/skills/git-delivery/scripts/git_delivery.py <inspect|commit|authorize-review|push> \
   --workspace-root <path> \
   --work-item <REQ-NNN|REQ-YYYYMMDD-slug|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
   --issue <ISSUE-NNN-slug|ISSUE-YYYYMMDD-slug> \
@@ -27,8 +27,8 @@ python3 .agents/skills/git-delivery/scripts/git_delivery.py <inspect|commit|push
   --base-sha <full-commit-sha> \
   [--message <commit-message>] \
   [--remote <remote-name>] \
-  [--reviewer <identity> --review-verdict APPROVED --reviewed-sha <full-head-sha> \
-   --review-attempt <positive-integer> --review-receipt <work-item-json-path>]
+  [--reviewer <identity> --reviewed-sha <full-head-sha> \
+   --review-attempt <positive-integer> --review-evidence <nonblank-reference> ...]
 ```
 
 `commit` 必须提供非空 `--message`；`inspect` 和 `push` 的 `--remote` 默认为 `origin`。
@@ -38,10 +38,10 @@ python3 .agents/skills/git-delivery/scripts/git_delivery.py <inspect|commit|push
 ```yaml
 inputs:
   action:
-    type: enum(inspect, commit, push)
+    type: enum(inspect, commit, authorize-review, push)
     required: true
     source: 调用方
-    validation: 必须是三个已实现动作之一
+    validation: 必须是四个已实现动作之一
     sensitive: false
   workspace_root:
     type: path
@@ -98,10 +98,10 @@ inputs:
     validation: 字母或数字开头，只含字母、数字、点、下划线和连字符
     sensitive: false
   review_authorization:
-    type: reviewer + verdict + reviewed SHA + attempt + receipt path
-    required: push 为 true
-    source: 当前 Independent Review 与父 Work Item Evidence owner
-    validation: reviewer 匹配安全 identity 字符集；verdict 精确 APPROVED；reviewed SHA 等于当前 HEAD；attempt 为正整数；receipt 只接受下述精确相对或绝对 canonical 字面形式且路径组件均非 symlink，evidence 为非空且无空白项的字符串列表
+    type: reviewer + reviewed SHA + attempt + one-or-more evidence references
+    required: authorize-review 为全部字段；push 仅要求 review-attempt
+    source: Coordinator 在 Independent Review APPROVED 后提交；路径不接受调用方输入
+    validation: reviewer 匹配安全 identity 字符集；reviewed SHA 等于当前 HEAD；attempt 为正整数；evidence 每项非空；push 从当前 HEAD 与 attempt 推导并验证 ledger entry
     sensitive: false
 ```
 
@@ -121,7 +121,7 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
 
 ## 动作契约
 
-- `inspect`：无需 Review receipt 的只读 preflight；解析唯一实际 Push Target，只读返回本地 HEAD、Upstream
+- `inspect`：无需 Review authorization 的只读 preflight；解析唯一实际 Push Target，只读返回本地 HEAD、Upstream
   配置及本地跟踪 SHA、真实远端 Branch SHA、staged / unstaged / untracked 状态；错误 Upstream 或多个 Push URL
   返回 `BLOCKED`。它允许 Remote 读取，但不执行 Push、配置写入或任何 Remote 写入，`changed_targets` 恒为空。
 - `commit`：以 `git write-tree` 冻结调用前显式 staged Tree，内置调用 master path guard 验证同一 Tree，
@@ -129,16 +129,15 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
   Branch。存在 unstaged、untracked、冲突或空 Index 时 `BLOCKED`；冻结后 Index 改变不能改变 Commit Tree。
   Workspace `master` 的冻结 Tree 还必须保留 generic schema 与精确空 `services: {}`，并拒绝任何 tracked
   `docs/runbooks/*-deployment.md`；generic README/provider docs 允许。
-- `push`：在该 Push 动作触达任何 Remote 读取或写入前，必须机械消费当前父 Work Item 的 structured Review
-  receipt。路径只接受由 typed Work Item、精确 Issue、attempt 和 SHA 推导出的字面值：相对形式必须精确为
-  `work/<requirements|bugs|incidents|tech-debt|maintenance>/<work-item>/reviews/<issue>/attempt-<attempt>-<sha>.json`，
-  绝对形式必须精确为该相对路径拼到 real canonical `workspace-root` 后的绝对路径；拒绝 `.`/`..`、重复分隔符、
-  其他 lexical alias、越界绝对路径及 resolve 前不匹配。`work/` 必须位于 canonical Workspace 内，并以 `lstat`
-  拒绝从 `work/`、类型、Work Item、`reviews/`、Issue 目录到最终文件的任一现存 symlink 组件。
-  `evidence_owner=work-item`、完整 Work Item/Issue、安全非空 Reviewer identity、`APPROVED`、当前精确 HEAD SHA、
-  正整数 attempt 和非空且无空白项的 Evidence 字符串列表必须与显式输入一致。缺少这些输入的历史 unrestricted
-  push 调用一律 `BLOCKED` 并要求迁移；
-  该校验是契约消费，不声称密码学证明。随后要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的
+- `authorize-review`：由 Coordinator 在独立 Review 明确 `APPROVED` 后调用。Git Delivery 以已验证 Git
+  common-dir 为 owner root，只从已校验的完整 Work Item ID、完整 Issue ID、正整数 attempt 与当前精确 SHA 推导
+  `<common-dir>/dsh/review-authorizations/<work-item>/<issue>/attempt-<attempt>-<sha>.json`；不接受任何 caller-supplied
+  path。记录包含固定 schema/owner、非空安全 Reviewer identity、`APPROVED`、精确身份、SHA、attempt 与至少一条
+  非空 Evidence，使用 0600 create-if-absent 文件原子创建。相同内容重复记录幂等 `PASS`；同路径不同内容
+  `BLOCKED` 且不覆盖。所有 ledger 路径组件必须是 common-dir 下 canonical 非 symlink 目录。
+- `push`：在该动作触达任何 Remote 读取或写入前，仅从当前 HEAD 与 `--review-attempt` 推导上述 local gate
+  ledger entry，验证 0600 普通文件及全部精确字段，并要求该 attempt 是 ledger 中当前 SHA 已记录的最大 attempt。
+  缺失、字段不匹配、权限错误、symlink、旧 SHA/attempt 均 `BLOCKED`，且不进行 Remote access。校验是本地流程契约，不提供密码学保证。随后要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的
   Remote，以及无法确认或等于目标 Branch 的远端默认分支；preflight 只接受 local/file、scp-like/ssh、http、https transport，并按精确
   Issue Worktree 的原生 `git -C` 语义解析 local、relative 与 file URL，经 realpath 冻结 canonical Target。
   所有 literal Target transport 命令使用与源 Repo 相同、经 `rev-parse --show-object-format` 验证的 sha1/sha256
@@ -162,6 +161,18 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
 
 所有动作都先验证 canonical Repo 顶层、Worktree 顶层、common-dir、Branch、Worktree 登记关系、完整 Base
 SHA、namespaced Binding Ref 与 ancestry；不信任环境注入的 Git 路径或配置变量。
+
+## Local gate ledger 生命周期与恢复
+
+Git Delivery 独占 ledger 的创建与消费；Coordinator 只通过 `authorize-review` 提交已完成 Review 的字段。
+entry 至少保留到对应 local Push 完成，默认继续 append-only 保留供本机审计，不由 `push`、Worktree cleanup 或
+普通重试删除。ledger 位于 Git common-dir，local-only、不会进入 Index/Commit Tree，也不依赖 Work Item 目录名；
+Issue Markdown 只能投影 Reviewer/verdict/SHA/attempt/Evidence，不是 Push 授权来源。新 SHA 或 attempt 推导新路径，
+旧 entry 自然失效但继续保留。
+
+若创建命令失败或现有 entry 冲突/损坏，先保留并核对该精确文件；不得覆盖。只有人工确认来源后，才可把冲突
+文件移出 ledger 再用相同 Review Evidence 重新执行 `authorize-review`。Git common-dir 丢失、迁移到另一 clone
+或 ledger 未随本地 Git 元数据保留时，必须重新取得当前 SHA 的独立 Review 授权，不能从 Markdown 重建成功结论。
 
 ## Master path guard
 

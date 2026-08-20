@@ -26,7 +26,8 @@
 
 [Git Delivery Skill](.agents/skills/git-delivery/SKILL.md) 从 guard 后冻结 Tree 创建本地 Commit，并在
 Independent Review `APPROVED` 后安全 Push；[GitHub Delivery Skill](.agents/skills/github-delivery/SKILL.md)
-定义 Draft PR、真实 required CI、Formal Testing 与 `READY_TO_MERGE` 门禁：
+只负责 Draft PR、真实 required CI/Review Evidence，[Testing Workflow](.agents/workflows/testing.md) 拥有 Formal
+Testing 的选择、执行、判定与 Evidence；GitHub Delivery 只消费该 Evidence 参与 `READY_TO_MERGE` 门禁：
 
 ```text
 LOCAL_READY → Local Verify → Commit SHA → Independent Review

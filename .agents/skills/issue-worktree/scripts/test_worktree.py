@@ -307,7 +307,7 @@ exit "$status"
         self.assertEqual(self.invoke("cleanup", work_item="REQ-010", issue="ISSUE-010-shared-topic")["status"], "PASS")
         second = self.invoke("create", work_item="REQ-011", issue="ISSUE-011-shared-topic")
         self.assertEqual(second["status"], "BLOCKED")
-        self.assertIn("身份", second["error"]["cause"])
+        self.assertIn("identity", second["error"]["cause"])
 
     def test_legacy_topic_binding_blocks_until_clean_cleanup_retires_it(self) -> None:
         work_item = "REQ-020"
@@ -318,6 +318,10 @@ exit "$status"
         self.git(self.repo, "worktree", "add", "-b", branch, str(target), self.repo_base_sha)
         legacy = "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch)
         self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
+        (target / "legacy-commit.txt").write_text("must remain archived\n", encoding="utf-8")
+        self.git(target, "add", "legacy-commit.txt")
+        self.git(target, "commit", "-m", "legacy topic commit")
+        retired_head = self.git(target, "rev-parse", "HEAD").stdout.strip()
         self.assertEqual(self.invoke("inspect", work_item=work_item, issue=issue)["status"], "BLOCKED")
         self.assertEqual(self.invoke("create", work_item=work_item, issue=issue)["status"], "BLOCKED")
         cleaned = self.invoke("cleanup", work_item=work_item, issue=issue)
@@ -325,9 +329,13 @@ exit "$status"
         self.assertEqual(cleaned["details"]["binding_mode"], "LEGACY_TOPIC_ONLY")
         self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)], check=False).returncode, 0)
         self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "PASS")
-        recreated = self.invoke("create", work_item=work_item, issue=issue)
-        self.assertEqual(recreated["status"], "PASS")
-        self.assertEqual(recreated["details"]["binding_mode"], "IDENTITY_BOUND")
+        for next_item, next_issue in ((work_item, issue), ("REQ-021", "ISSUE-021-legacy-topic")):
+            blocked = self.invoke("create", work_item=next_item, issue=next_issue)
+            self.assertEqual(blocked["status"], "BLOCKED")
+            self.assertIn("永不可", blocked["error"]["cause"])
+        self.assertEqual(self.git(self.repo, "rev-parse", "refs/heads/{}".format(branch)).stdout.strip(), retired_head)
+        self.assertEqual(self.git(self.repo, "rev-parse", "refs/dsh/retired-topic-bindings/heads/{}/service/tiny-service/main".format(branch)).stdout.strip(), retired_head)
+        self.assertFalse((self.workspace / "worktrees" / "REQ-021" / "ISSUE-021-legacy-topic-tiny-service").exists())
 
     def test_legacy_retirement_failures_reconcile_and_retry_to_completion(self) -> None:
         cases = (("update-ref", False), ("update-ref", True), ("worktree-remove", False), ("worktree-remove", True))

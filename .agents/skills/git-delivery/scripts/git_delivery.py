@@ -28,13 +28,6 @@ SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 REVIEWER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$")
 SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
-WORK_ITEM_DIRS = {
-    "REQ": "requirements",
-    "BUG": "bugs",
-    "INC": "incidents",
-    "DEBT": "tech-debt",
-    "MAINT": "maintenance",
-}
 BRANCH_TYPES = {
     "REQ": "feature",
     "BUG": "fix",
@@ -626,6 +619,7 @@ def validate_association(repo: Path, target: Path, work_item: str, issue: str, b
         "target_id": target_id,
         "work_item": work_item,
         "issue": issue,
+        "git_common_dir": str((repo / ".git").resolve()),
         "local_sha": local_sha,
         "upstream_sha": None,
         "remote_sha": None,
@@ -1088,57 +1082,174 @@ def commit_action(target: Path, branch: str, message: Optional[str], details: Di
     return result("PASS", "已从 guard 后冻结 Tree 创建并验证 Commit {}".format(new_sha), changed_targets=changed, proofs=proofs, next_action="先对该本地 SHA 执行 Independent Review", details=details)
 
 
-def validate_review_authorization(target: Path, reviewer: Optional[str], verdict: Optional[str], reviewed_sha: Optional[str], attempt: Optional[str], receipt_path: Optional[str], details: Dict[str, object], proofs: List[Dict[str, str]]) -> None:
-    if not reviewer or not REVIEWER_RE.fullmatch(reviewer) or verdict != "APPROVED" or not reviewed_sha or not SHA_RE.fullmatch(reviewed_sha) or not attempt or not attempt.isdigit() or int(attempt) < 1 or not receipt_path or not receipt_path.strip():
-        raise DeliveryError("BLOCKED", "review_authorization", "Push 缺少当前精确 SHA 的有效 Independent Review 授权输入", "提供安全 reviewer identity、APPROVED、reviewed-sha、正整数 review-attempt 和 canonical Work Item review-receipt", proofs, details=details)
-    local_sha = str(details["local_sha"]).lower()
-    reviewed_sha = reviewed_sha.lower()
-    if reviewed_sha != local_sha:
-        raise DeliveryError("BLOCKED", "reviewed_sha", "Review SHA 与当前 HEAD 不一致", "对当前 HEAD 重新 Independent Review 并提供新 receipt", proofs, details=details)
-    workspace = target.parents[2].resolve()
-    work_item = str(details["work_item"])
-    issue = str(details["issue"])
-    relative_receipt = Path("work") / WORK_ITEM_DIRS[work_item.split("-", 1)[0]] / work_item / "reviews" / issue / "attempt-{}-{}.json".format(int(attempt), reviewed_sha)
-    expected_receipt = workspace / relative_receipt
-    if receipt_path not in {str(relative_receipt), str(expected_receipt)}:
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 路径不是当前 Work Item/Issue/attempt/SHA 的精确 canonical 字面路径", "仅使用精确相对路径 {} 或精确绝对路径 {}".format(relative_receipt, expected_receipt), proofs, details=details)
-    work_root = workspace / "work"
-    if not inside(workspace, work_root) or not inside(workspace, expected_receipt):
-        raise DeliveryError("BLOCKED", "review_receipt", "Workspace work/ 或 Review receipt 越过 canonical Workspace 边界", "修复 Workspace 布局后重试", proofs, details=details)
-    parts = relative_receipt.parts
-    for component in (workspace / Path(*parts[:index]) for index in range(1, len(parts) + 1)):
+def review_attempt(value: Optional[str], proofs: List[Dict[str, str]], details: Dict[str, object]) -> int:
+    if not value or not value.isdigit() or int(value) < 1:
+        raise DeliveryError("BLOCKED", "review_attempt", "Review attempt 必须是正整数", "提供当前 Independent Review 的正整数 attempt", proofs, details=details)
+    return int(value)
+
+
+def authorization_path(details: Dict[str, object], attempt: int, reviewed_sha: str) -> Path:
+    common_dir = Path(str(details["git_common_dir"]))
+    return common_dir / "dsh" / "review-authorizations" / str(details["work_item"]) / str(details["issue"]) / "attempt-{}-{}.json".format(attempt, reviewed_sha)
+
+
+def ensure_authorization_parent(path: Path, common_dir: Path, create: bool) -> None:
+    if common_dir.is_symlink() or not common_dir.is_dir() or common_dir.resolve() != common_dir:
+        raise DeliveryError("BLOCKED", "review_authorization", "已验证 Git common-dir 不再是 canonical 真实目录", "修复 Git common-dir 后重试")
+    relative = path.relative_to(common_dir)
+    current = common_dir
+    for part in relative.parts[:-1]:
+        current = current / part
         try:
-            metadata = os.lstat(component)
+            metadata = os.lstat(current)
         except FileNotFoundError:
-            continue
+            if not create:
+                return
+            try:
+                os.mkdir(current, 0o700)
+            except FileExistsError:
+                metadata = os.lstat(current)
+            else:
+                metadata = os.lstat(current)
         except OSError as exc:
-            raise DeliveryError("BLOCKED", "review_receipt", "无法 lstat Review receipt canonical 路径组件", "修复父 Work Item receipt 路径后重试", proofs, details=details) from exc
-        if stat.S_ISLNK(metadata.st_mode):
-            raise DeliveryError("BLOCKED", "review_receipt", "Review receipt canonical 路径不得包含符号链接：{}".format(component), "移除 work/ 至 receipt 文件间的全部符号链接", proofs, details=details)
+            raise DeliveryError("BLOCKED", "review_authorization", "无法检查 local gate ledger 路径", "修复 Git common-dir/dsh 权限后重试") from exc
+        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
+            raise DeliveryError("BLOCKED", "review_authorization", "local gate ledger 路径包含 symlink 或非目录组件", "移除 Git common-dir/dsh 下的路径碰撞后重试")
+
+
+def authorization_payload(details: Dict[str, object], reviewer: str, attempt: int, reviewed_sha: str, evidence_items: List[str]) -> Dict[str, object]:
+    return {
+        "schema_version": 1,
+        "owner": "git-delivery",
+        "work_item": str(details["work_item"]),
+        "issue": str(details["issue"]),
+        "reviewer": reviewer,
+        "verdict": "APPROVED",
+        "reviewed_sha": reviewed_sha,
+        "attempt": attempt,
+        "evidence": evidence_items,
+    }
+
+
+def read_authorization(path: Path, common_dir: Path) -> Dict[str, object]:
+    ensure_authorization_parent(path, common_dir, create=False)
     try:
-        receipt = expected_receipt.resolve(strict=True)
-    except (OSError, RuntimeError) as exc:
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 不存在或 realpath 无法解析", "提供父 Work Item canonical review receipt", proofs, details=details) from exc
-    if receipt != expected_receipt or not receipt.is_file():
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 必须是父 Work Item 下 Issue/attempt/SHA 专属的 canonical 普通 JSON 文件", "使用 work/<type>/<work-item>/reviews/<issue>/attempt-<attempt>-<sha>.json", proofs, details=details)
+        metadata = os.lstat(path)
+    except FileNotFoundError as exc:
+        raise DeliveryError("BLOCKED", "review_authorization", "当前 Work Item/Issue/attempt/SHA 的 local gate authorization 不存在", "Independent Review APPROVED 后先执行 authorize-review") from exc
+    except OSError as exc:
+        raise DeliveryError("BLOCKED", "review_authorization", "无法检查 local gate authorization", "修复 Git common-dir/dsh 权限后重试") from exc
+    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
+        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 必须是 canonical 普通文件且不得为 symlink", "移除路径碰撞并重新记录授权")
+    if stat.S_IMODE(metadata.st_mode) != 0o600:
+        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 权限必须精确为 0600", "将该授权文件恢复为 0600 后重试")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        payload = json.loads(receipt.read_text(encoding="utf-8"))
+        descriptor = os.open(str(path), flags)
+        with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 不是可读 JSON", "修复父 Work Item receipt 后重试", proofs, details=details) from exc
-    expected = {"evidence_owner": "work-item", "work_item": work_item, "issue": issue, "reviewer": reviewer, "verdict": "APPROVED", "reviewed_sha": local_sha, "attempt": int(attempt)}
-    if not isinstance(payload, dict) or type(payload.get("attempt")) is not int or payload["attempt"] < 1:
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt attempt 必须是正整数", "由父 Work Item Evidence owner 写入正整数 attempt", proofs, details=details)
-    if any(payload.get(key) != value for key, value in expected.items()):
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 身份、Reviewer、verdict、SHA 或 attempt 不精确匹配", "由父 Work Item Evidence owner 为当前 SHA 写入 receipt", proofs, details=details)
+        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 不是可读 JSON", "修复或人工移开冲突文件后重新记录") from exc
+    if not isinstance(payload, dict):
+        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 必须是结构化 JSON object", "修复或人工移开冲突文件后重新记录")
+    return payload
+
+
+def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, str]], reviewer: Optional[str], reviewed_sha: Optional[str], attempt_value: Optional[str], evidence_items: Optional[List[str]]) -> Dict[str, object]:
+    if not reviewer or not REVIEWER_RE.fullmatch(reviewer):
+        raise DeliveryError("BLOCKED", "reviewer", "Reviewer identity 必须非空且符合安全字符约束", "提供实际 Independent Reviewer identity", proofs, details=details)
+    if not reviewed_sha or not SHA_RE.fullmatch(reviewed_sha):
+        raise DeliveryError("BLOCKED", "reviewed_sha", "reviewed SHA 必须是完整 Commit SHA", "提供 Independent Review 的精确完整 SHA", proofs, details=details)
+    reviewed_sha = reviewed_sha.lower()
+    if reviewed_sha != str(details["local_sha"]).lower():
+        raise DeliveryError("BLOCKED", "reviewed_sha", "Review SHA 与当前 HEAD 不一致", "对当前 HEAD 重新 Independent Review", proofs, details=details)
+    attempt = review_attempt(attempt_value, proofs, details)
+    if not evidence_items or any(not isinstance(item, str) or not item.strip() for item in evidence_items):
+        raise DeliveryError("BLOCKED", "review_evidence", "Review evidence 必须至少包含一条非空引用", "通过 --review-evidence 记录非空 Review Evidence", proofs, details=details)
+    normalized_evidence = [item.strip() for item in evidence_items]
+    expected = authorization_payload(details, reviewer, attempt, reviewed_sha, normalized_evidence)
+    common_dir = Path(str(details["git_common_dir"]))
+    path = authorization_path(details, attempt, reviewed_sha)
+    ensure_authorization_parent(path, common_dir, create=True)
+    serialized = (json.dumps(expected, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    descriptor, temporary_name = tempfile.mkstemp(prefix=".authorization-", dir=str(path.parent))
+    temporary_path = Path(temporary_name)
+    created = False
+    try:
+        os.fchmod(descriptor, 0o600)
+        handle = os.fdopen(descriptor, "wb")
+        descriptor = -1
+        with handle:
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(str(temporary_path), str(path), follow_symlinks=False)
+            created = True
+        except FileExistsError:
+            existing = read_authorization(path, common_dir)
+            if existing != expected:
+                raise DeliveryError("BLOCKED", "review_authorization", "同一身份/attempt/SHA 的 immutable authorization 已存在且内容冲突", "保留现有 ledger；选择正确 attempt 或人工核对冲突", proofs, details=details)
+            details["review_authorization"] = existing
+            details["review_authorization_path"] = str(path)
+            return result("PASS", "相同 Independent Review authorization 已存在，幂等确认", proofs=proofs, details=details)
+    except DeliveryError:
+        raise
+    except OSError as exc:
+        raise DeliveryError("FAIL", "review_authorization", "无法原子创建 local gate authorization", "检查 Git common-dir/dsh 权限并核对是否产生文件", proofs, details=details) from exc
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+    if not created:
+        raise DeliveryError("FAIL", "review_authorization", "local gate authorization 未创建且无可验证既有记录", "核对 Git common-dir/dsh 后重试", proofs, details=details)
+    payload = read_authorization(path, common_dir)
+    if payload != expected:
+        raise DeliveryError("FAIL", "review_authorization", "local gate authorization 后置回读不一致", "保留 immutable 文件并人工核对", proofs, changed_targets=[str(path)], details=details)
+    proofs.append(evidence("本地 Gate", str(path), "reviewed_sha={}; attempt={}; mode=0600".format(reviewed_sha, attempt), "Git Delivery 原子记录 Independent Review APPROVED authorization"))
+    details["review_authorization"] = payload
+    details["review_authorization_path"] = str(path)
+    return result("PASS", "已记录 immutable local Independent Review authorization", changed_targets=[str(path)], proofs=proofs, next_action="执行 push；Work Item Issue Markdown 仅作非权威投影", details=details)
+
+
+def validate_review_authorization(details: Dict[str, object], attempt_value: Optional[str], proofs: List[Dict[str, str]]) -> None:
+    attempt = review_attempt(attempt_value, proofs, details)
+    local_sha = str(details["local_sha"]).lower()
+    common_dir = Path(str(details["git_common_dir"]))
+    path = authorization_path(details, attempt, local_sha)
+    payload = read_authorization(path, common_dir)
+    expected = {
+        "schema_version": 1,
+        "owner": "git-delivery",
+        "work_item": str(details["work_item"]),
+        "issue": str(details["issue"]),
+        "verdict": "APPROVED",
+        "reviewed_sha": local_sha,
+        "attempt": attempt,
+    }
+    reviewer = payload.get("reviewer")
     evidence_items = payload.get("evidence")
-    if not isinstance(evidence_items, list) or not evidence_items or any(not isinstance(item, str) or not item.strip() for item in evidence_items):
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt evidence 必须是非空、无空白项的字符串列表", "记录至少一条非空 Review Evidence 引用", proofs, details=details)
-    proofs.append(evidence("文件", str(receipt), "schema=work-item-review-receipt; reviewed_sha={}; attempt={}".format(local_sha, attempt), "机械消费当前 SHA 的父 Work Item Review Evidence；不声称密码学证明"))
-    details["review_authorization"] = expected
+    if any(payload.get(key) != value for key, value in expected.items()) or not isinstance(reviewer, str) or not REVIEWER_RE.fullmatch(reviewer) or not isinstance(evidence_items, list) or not evidence_items or any(not isinstance(item, str) or not item.strip() for item in evidence_items):
+        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 的精确字段、Reviewer 或 Evidence 不匹配", "为当前 HEAD 与 attempt 记录有效 APPROVED authorization", proofs, details=details)
+    if set(payload) != set(expected) | {"reviewer", "evidence"}:
+        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 包含缺失或额外字段", "使用 authorize-review 生成精确结构", proofs, details=details)
+    attempt_pattern = re.compile(r"^attempt-([1-9][0-9]*)-" + re.escape(local_sha) + r"\.json$")
+    try:
+        recorded_attempts = [int(match.group(1)) for entry in os.scandir(path.parent) if (match := attempt_pattern.fullmatch(entry.name))]
+    except OSError as exc:
+        raise DeliveryError("BLOCKED", "review_authorization", "无法检查当前 SHA 是否存在更新 attempt", "修复 local gate ledger 权限后重试", proofs, details=details) from exc
+    if recorded_attempts and attempt != max(recorded_attempts):
+        raise DeliveryError("BLOCKED", "review_authorization", "当前 SHA 已有更新 Review attempt，旧 authorization 已失效", "使用最新 attempt 的 APPROVED authorization", proofs, details=details)
+    proofs.append(evidence("本地 Gate", str(path), "reviewed_sha={}; attempt={}; mode=0600".format(local_sha, attempt), "Push 前消费 Git common-dir 下当前 SHA 的 Review authorization"))
+    details["review_authorization"] = payload
+    details["review_authorization_path"] = str(path)
 
 
-def push_action(target: Path, branch: str, remote: str, details: Dict[str, object], proofs: List[Dict[str, str]], reviewer: Optional[str], verdict: Optional[str], reviewed_sha: Optional[str], attempt: Optional[str], receipt_path: Optional[str]) -> Dict[str, object]:
-    validate_review_authorization(target, reviewer, verdict, reviewed_sha, attempt, receipt_path, details, proofs)
+def push_action(target: Path, branch: str, remote: str, details: Dict[str, object], proofs: List[Dict[str, str]], attempt_value: Optional[str]) -> Dict[str, object]:
+    validate_review_authorization(details, attempt_value, proofs)
     if not details["worktree_status"]["clean"]:
         raise DeliveryError(
             "BLOCKED",
@@ -1407,7 +1518,7 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = JsonParser(add_help=False, allow_abbrev=False)
-    parser.add_argument("action", choices=("inspect", "commit", "push"))
+    parser.add_argument("action", choices=("inspect", "commit", "authorize-review", "push"))
     parser.add_argument("--workspace-root", required=True)
     parser.add_argument("--work-item", required=True)
     parser.add_argument("--issue", required=True)
@@ -1418,10 +1529,9 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument("--message")
     parser.add_argument("--remote", default="origin")
     parser.add_argument("--reviewer")
-    parser.add_argument("--review-verdict")
     parser.add_argument("--reviewed-sha")
     parser.add_argument("--review-attempt")
-    parser.add_argument("--review-receipt")
+    parser.add_argument("--review-evidence", action="append")
     return parser.parse_args(argv)
 
 
@@ -1434,7 +1544,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         action = {
             "inspect": lambda: inspect_action(target, branch, args.remote, details, proofs),
             "commit": lambda: commit_action(target, branch, args.message, details, proofs),
-            "push": lambda: push_action(target, branch, args.remote, details, proofs, args.reviewer, args.review_verdict, args.reviewed_sha, args.review_attempt, args.review_receipt),
+            "authorize-review": lambda: authorize_review_action(details, proofs, args.reviewer, args.reviewed_sha, args.review_attempt, args.review_evidence),
+            "push": lambda: push_action(target, branch, args.remote, details, proofs, args.review_attempt),
         }[args.action]
         output = action()
     except DeliveryError as exc:

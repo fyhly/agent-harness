@@ -128,8 +128,9 @@ details: 已解析的 Repo、Worktree、Branch、HEAD 与 clean 状态；不适�
   `BLOCKED`，唯一迁移路径是 cleanup 精确 clean registered Worktree：先原子创建并验证
   `refs/dsh/retired-topic-bindings/**`、删除 legacy binding 形成可重试 prepared 状态，再非强制移除精确 Worktree；
   cleanup 始终保留 Branch，不执行 Branch 删除。每一步均可重试；路径已缺失时可在无登记/冲突且 refs 精确匹配时
-  完成 retirement。随后 `create` 验证 retired refs 与保留 Branch 后原子添加新的 identity-bound Ref；dirty、登记冲突
-  或 retired Ref 不精确均 `BLOCKED`。
+  完成 retirement。retired refs 与 Branch commits 永久作为归档身份保留；identityless 或 retired topic Branch 永不由
+  `create` 绑定给任何 Work Item，包括原调用对象与同 topic 的其他 Work Item。`create` 仅复用已存在且精确匹配完整
+  Work Item/Issue 的 identity-bound Branch；否则 `BLOCKED`，明确要求选择新 topic，或在有可证明原身份时走人工迁移。
 - 同一精确目标的写动作必须由调用方串行化；不同 Issue 可独立执行。`update-ref`、`worktree add/remove` 非零或
   超时时回读 Branch、active legacy binding、retired refs、worktree registration 与目标路径，在
   `changed_targets` 中逐项报告已观察副作用；命令非零即使副作用成功也返回 `FAIL`，由同参数 retry 收敛，不静默成功。

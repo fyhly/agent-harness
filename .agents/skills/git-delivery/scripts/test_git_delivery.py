@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -259,6 +260,25 @@ exec "$REAL_GIT" "$@"
         env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git"})
         return env
 
+    def remote_access_trap_env(self) -> tuple:
+        wrapper_dir = self.base / "git-wrapper-remote-trap"
+        wrapper_dir.mkdir()
+        marker = wrapper_dir / "remote-accessed"
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+case " $* " in
+  *" remote get-url "*|*" ls-remote "*|*" push "*) printf '%s\\n' "$*" >> "$REMOTE_MARKER"; exit 91 ;;
+esac
+exec "$REAL_GIT" "$@"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "REMOTE_MARKER": str(marker)})
+        return env, marker
+
     def invoke(
         self,
         action: str,
@@ -273,6 +293,9 @@ exec "$REAL_GIT" "$@"
         base_branch: str = None,
         base_sha: str = None,
         review_authorized: bool = True,
+        review_attempt: str = "1",
+        reviewer: str = "independent-reviewer",
+        review_evidence: list = None,
     ) -> dict:
         if base_branch is None:
             base_branch = "master" if target_kind == "workspace" else "main"
@@ -293,13 +316,24 @@ exec "$REAL_GIT" "$@"
             command.extend(("--remote", remote))
         if message is not None:
             command.extend(("--message", message))
-        if action == "push" and review_authorized:
-            reviewed_sha = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
-            item_type = {"REQ": "requirements", "BUG": "bugs", "INC": "incidents", "DEBT": "tech-debt", "MAINT": "maintenance"}[work_item.split("-", 1)[0]]
-            receipt = self.workspace / "work" / item_type / work_item / "reviews" / issue / "attempt-1-{}.json".format(reviewed_sha)
-            receipt.parent.mkdir(parents=True, exist_ok=True)
-            receipt.write_text(json.dumps({"evidence_owner": "work-item", "work_item": work_item, "issue": issue, "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": reviewed_sha, "attempt": 1, "evidence": ["review-report.md"]}), encoding="utf-8")
-            command.extend(("--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", reviewed_sha, "--review-attempt", "1", "--review-receipt", str(receipt.resolve())))
+        suffix = "workspace" if target_kind == "workspace" else ("service-workspace" if service == "workspace" else service)
+        target = self.workspace / "worktrees" / work_item / "{}-{}".format(issue, suffix)
+        if action == "push":
+            if review_authorized:
+                reviewed_sha = self.git(target, "rev-parse", "HEAD").stdout.strip()
+                authorized = self.invoke(
+                    "authorize-review", env=env, work_item=work_item, issue=issue,
+                    target_kind=target_kind, service=service, base_branch=base_branch,
+                    base_sha=base_sha, review_attempt=review_attempt, reviewer=reviewer,
+                    review_evidence=review_evidence,
+                )
+                self.assertEqual(authorized["status"], "PASS", authorized)
+            command.extend(("--review-attempt", review_attempt))
+        elif action == "authorize-review":
+            reviewed_sha = self.git(target, "rev-parse", "HEAD").stdout.strip()
+            command.extend(("--reviewer", reviewer, "--reviewed-sha", reviewed_sha, "--review-attempt", review_attempt))
+            for item in ["review-report"] if review_evidence is None else review_evidence:
+                command.extend(("--review-evidence", item))
         if extra:
             command.extend(extra)
         proc = subprocess.run(
@@ -358,89 +392,84 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(repeated["status"], "PASS")
         self.assertEqual(repeated["changed_targets"], [])
 
-    def test_push_requires_current_work_item_review_receipt_before_remote_action(self) -> None:
-        committed = self.commit_delivery_change()
-        sha = committed["details"]["commit_sha"]
-        blocked = self.invoke("push", review_authorized=False)
+    def test_push_requires_derived_local_authorization_before_any_remote_access(self) -> None:
+        first = self.commit_delivery_change()
+        first_sha = first["details"]["commit_sha"]
+        trap_env, remote_marker = self.remote_access_trap_env()
+        blocked = self.invoke("push", review_authorized=False, env=trap_env)
         self.assertEqual(blocked["status"], "BLOCKED")
         self.assertEqual(blocked["error"]["location"], "review_authorization")
-        self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in blocked["evidence"]))
+        self.assertFalse(any("remote get-url" in item["source"] or "ls-remote" in item["source"] or " push " in item["source"] for item in blocked["evidence"]))
+        self.assertFalse(remote_marker.exists(), remote_marker.read_text() if remote_marker.exists() else "")
 
-        wrong = self.workspace / "work" / "requirements" / "REQ-999" / "reviews" / "ISSUE-001-deliver-story" / "attempt-1-{}.json".format(sha)
-        wrong.parent.mkdir(parents=True, exist_ok=True)
-        wrong.write_text(json.dumps({"evidence_owner": "work-item", "work_item": "REQ-001", "issue": "ISSUE-001-deliver-story", "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": sha, "attempt": 1, "evidence": ["review"]}), encoding="utf-8")
-        blocked = self.invoke("push", review_authorized=False, extra=["--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", sha, "--review-attempt", "1", "--review-receipt", str(wrong)])
-        self.assertEqual(blocked["status"], "BLOCKED")
-        self.assertEqual(blocked["error"]["location"], "review_receipt")
-        self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in blocked["evidence"]))
+        authorized = self.invoke("authorize-review")
+        self.assertEqual(authorized["status"], "PASS")
+        ledger = Path(authorized["details"]["review_authorization_path"])
+        self.assertEqual(ledger, (self.repo / ".git").resolve() / "dsh" / "review-authorizations" / "REQ-001" / "ISSUE-001-deliver-story" / "attempt-1-{}.json".format(first_sha))
+        self.assertFalse((self.workspace / "work").exists())
 
-        canonical = self.workspace / "work" / "requirements" / "REQ-001" / "reviews" / "ISSUE-001-deliver-story" / "attempt-1-{}.json".format(sha)
-        canonical.parent.mkdir(parents=True, exist_ok=True)
-        base_payload = {"evidence_owner": "work-item", "work_item": "REQ-001", "issue": "ISSUE-001-deliver-story", "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": sha, "attempt": 1, "evidence": ["review"]}
-        arguments = ["--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", sha, "--review-attempt", "1", "--review-receipt", str(canonical)]
-        for mutation in (
-            {"evidence": []}, {"evidence": [" "]}, {"evidence": [None]}, {"work_item": "REQ-999"},
-            {"attempt": True}, {"attempt": False}, {"attempt": 1.0}, {"attempt": 0}, {"attempt": -1}, {"attempt": "1"},
-        ):
-            with self.subTest(mutation=mutation):
-                canonical.write_text(json.dumps(dict(base_payload, **mutation)), encoding="utf-8")
-                rejected = self.invoke("push", review_authorized=False, extra=arguments)
-                self.assertEqual(rejected["status"], "BLOCKED")
-                self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in rejected["evidence"]))
-        canonical.write_text(json.dumps(base_payload), encoding="utf-8")
-        unsafe_reviewer = self.invoke("push", review_authorized=False, extra=["--reviewer", " ", "--review-verdict", "APPROVED", "--reviewed-sha", sha, "--review-attempt", "1", "--review-receipt", str(canonical)])
-        self.assertEqual(unsafe_reviewer["status"], "BLOCKED")
-        self.assertEqual(unsafe_reviewer["error"]["location"], "review_authorization")
+        (self.target / "second.txt").write_text("second\n", encoding="utf-8")
+        self.git(self.target, "add", "second.txt")
+        second = self.invoke("commit", message="test: new sha invalidates authorization")
+        self.assertNotEqual(second["details"]["commit_sha"], first_sha)
+        stale = self.invoke("push", review_authorized=False)
+        self.assertEqual(stale["status"], "BLOCKED")
+        self.assertFalse(any("remote get-url" in item["source"] or "ls-remote" in item["source"] or " push " in item["source"] for item in stale["evidence"]))
 
-    def test_review_receipt_rejects_alias_outside_and_symlink_components(self) -> None:
+    def test_authorization_is_0600_create_if_absent_and_immutable(self) -> None:
         committed = self.commit_delivery_change()
-        sha = committed["details"]["commit_sha"]
-        issue = "ISSUE-001-deliver-story"
-        relative = Path("work") / "requirements" / "REQ-001" / "reviews" / issue / "attempt-1-{}.json".format(sha)
-        workspace = self.workspace.resolve()
-        canonical = workspace / relative
-        canonical.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"evidence_owner": "work-item", "work_item": "REQ-001", "issue": issue, "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": sha, "attempt": 1, "evidence": ["review"]}
-        canonical.write_text(json.dumps(payload), encoding="utf-8")
-        arguments = ["--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", sha, "--review-attempt", "1", "--review-receipt"]
+        recorded = self.invoke("authorize-review", review_evidence=["finding-set", "review-run-42"])
+        path = Path(recorded["details"]["review_authorization_path"])
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["reviewed_sha"], committed["details"]["commit_sha"])
+        self.assertEqual(payload["owner"], "git-delivery")
+        self.assertEqual(self.invoke("authorize-review", review_evidence=["finding-set", "review-run-42"])["changed_targets"], [])
+        conflict = self.invoke("authorize-review", reviewer="different-reviewer", review_evidence=["different"])
+        self.assertEqual(conflict["status"], "BLOCKED")
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), payload)
+        self.assertEqual(self.invoke("authorize-review", review_attempt="2", review_evidence=["second-review"])["status"], "PASS")
+        stale_attempt = self.invoke("push", review_authorized=False, review_attempt="1")
+        self.assertEqual(stale_attempt["status"], "BLOCKED")
+        self.assertIn("更新 Review attempt", stale_attempt["summary"])
 
-        alias = canonical.parent / ".." / issue / canonical.name
-        outside = self.base / "outside-receipt.json"
-        outside.write_text(json.dumps(payload), encoding="utf-8")
-        for supplied in (alias, outside):
-            with self.subTest(supplied=supplied):
-                rejected = self.invoke("push", review_authorized=False, extra=arguments + [str(supplied)])
+        path.chmod(0o644)
+        wrong_mode = self.invoke("push", review_authorized=False)
+        self.assertEqual(wrong_mode["status"], "BLOCKED")
+        self.assertIn("0600", wrong_mode["summary"])
+        path.chmod(0o600)
+        payload["issue"] = "ISSUE-999-wrong"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        path.chmod(0o600)
+        mismatch = self.invoke("push", review_authorized=False)
+        self.assertEqual(mismatch["status"], "BLOCKED")
+        self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in mismatch["evidence"]))
+
+    def test_authorization_rejects_vacuous_fields_and_symlink_ledger_components(self) -> None:
+        self.commit_delivery_change()
+        for reviewer, evidence_items in ((" ", ["review"]), ("reviewer", []), ("reviewer", [" "])):
+            with self.subTest(reviewer=reviewer, evidence=evidence_items):
+                rejected = self.invoke("authorize-review", reviewer=reviewer, review_evidence=evidence_items)
                 self.assertEqual(rejected["status"], "BLOCKED")
-                self.assertEqual(rejected["error"]["location"], "review_receipt")
-                self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in rejected["evidence"]))
-
-        canonical.unlink()
-        canonical.symlink_to(outside)
-        rejected = self.invoke("push", review_authorized=False, extra=arguments + [str(canonical)])
+        gate_root = self.repo / ".git" / "dsh"
+        outside = self.base / "outside-ledger"
+        outside.mkdir()
+        gate_root.symlink_to(outside, target_is_directory=True)
+        rejected = self.invoke("authorize-review")
         self.assertEqual(rejected["status"], "BLOCKED")
-        self.assertIn("符号链接", rejected["summary"])
-        canonical.unlink()
-        canonical.write_text(json.dumps(payload), encoding="utf-8")
+        self.assertIn("symlink", rejected["summary"])
 
-        ancestors = [workspace / "work", workspace / "work" / "requirements", workspace / "work" / "requirements" / "REQ-001", canonical.parents[1]]
-        for ancestor in ancestors:
-            with self.subTest(symlink_ancestor=ancestor):
-                moved = ancestor.with_name(ancestor.name + "-real")
-                ancestor.rename(moved)
-                ancestor.symlink_to(moved, target_is_directory=True)
-                try:
-                    rejected = self.invoke("push", review_authorized=False, extra=arguments + [str(canonical)])
-                    self.assertEqual(rejected["status"], "BLOCKED")
-                    self.assertIn("符号链接", rejected["summary"])
-                    self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in rejected["evidence"]))
-                finally:
-                    ancestor.unlink()
-                    moved.rename(ancestor)
+    def test_authorization_accepts_no_caller_path_and_ids_cannot_traverse(self) -> None:
+        self.commit_delivery_change()
+        supplied_path = self.invoke("authorize-review", extra=["--review-receipt", "../outside.json"])
+        self.assertEqual(supplied_path["status"], "BLOCKED")
+        self.assertEqual(supplied_path["error"]["location"], "input")
+        for work_item, issue in (("../REQ-001", "ISSUE-001-deliver-story"), ("REQ-001", "../ISSUE-001-deliver-story"), ("BUG-001/escape", "ISSUE-001-deliver-story")):
+            with self.subTest(work_item=work_item, issue=issue):
+                with self.assertRaises(delivery.DeliveryError):
+                    delivery.validate_work_identifiers(work_item, issue)
 
-        accepted = self.invoke("push", review_authorized=False, extra=arguments + [str(relative)])
-        self.assertEqual(accepted["status"], "PASS")
-
-    def test_inspect_is_read_only_remote_preflight_without_review_receipt(self) -> None:
+    def test_inspect_is_read_only_remote_preflight_without_review_authorization(self) -> None:
         before_refs = self.git(self.remote, "show-ref").stdout
         before_config = self.git(self.target, "config", "--local", "--list", "--show-origin").stdout
         inspected = self.invoke("inspect", review_authorized=False)
@@ -1038,6 +1067,9 @@ done
                 inspected = self.invoke("inspect", work_item=work_item, issue=issue)
                 self.assertEqual(inspected["status"], "PASS")
                 self.assertEqual(inspected["details"]["branch"], branch)
+                authorized = self.invoke("authorize-review", work_item=work_item, issue=issue)
+                self.assertEqual(authorized["status"], "PASS")
+                self.assertIn("/{}/{}/attempt-1-".format(work_item, issue), authorized["details"]["review_authorization_path"])
 
     def test_legacy_work_item_accepts_eight_digit_issue_sequence(self) -> None:
         work_item = "REQ-123"
@@ -1073,6 +1105,9 @@ done
         self.assertTrue(Path(committed["details"]["repo"]).samefile(self.workspace))
         self.assertEqual(committed["details"]["branch"], branch)
         self.assertEqual(committed["details"]["guard"]["tree"], committed["details"]["frozen_tree"])
+        authorized = self.invoke("authorize-review", work_item=work_item, issue=issue, target_kind="workspace", service=None)
+        self.assertEqual(authorized["status"], "PASS")
+        self.assertEqual(Path(authorized["details"]["review_authorization_path"]).parents[4], (self.workspace / ".git").resolve())
 
     def test_workspace_commit_invokes_guard_before_ref_side_effect(self) -> None:
         work_item = "REQ-20260820-simplify-workflow"

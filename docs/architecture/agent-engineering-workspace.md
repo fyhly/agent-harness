@@ -170,10 +170,12 @@ LOCAL_READY
 [Git Delivery Skill](../../.agents/skills/git-delivery/SKILL.md) 只负责精确 Issue Worktree 的 Commit、
 检查和非 Force Push；[GitHub Delivery Skill](../../.agents/skills/github-delivery/SKILL.md) 通过
 `github-cli` 创建或检查 Draft PR，并读取真实 required CI 与 Review 状态。两类 Provider 与每次动作
-结果分开记录；工具、认证、目标或证据未配置时，能力返回 `NOT_CONFIGURED` 或 `BLOCKED`。Push 在任何
-Remote 动作前必须机械消费父 Work Item 持有、绑定当前精确 SHA 的 Independent Review structured receipt；
-缺少 Reviewer、`APPROVED`、reviewed SHA、attempt 或 Evidence 的旧 unrestricted 调用必须 `BLOCKED`。该消费
-只执行契约校验，不声称密码学证明。
+结果分开记录；工具、认证、目标或证据未配置时，能力返回 `NOT_CONFIGURED` 或 `BLOCKED`。Independent Review
+`APPROVED` 后，Coordinator 通过 Git Delivery 把安全 Reviewer、当前精确 SHA、attempt 与非空 Evidence 原子记录到
+已验证 Git common-dir 的 local-only gate ledger；路径只由完整 Work Item/Issue/attempt/SHA 推导，不接受调用方路径。
+Push 在任何 Remote 动作前必须消费 derived 0600 immutable entry；缺失或不匹配的旧 unrestricted 调用必须
+`BLOCKED`。ledger 至少保留到 local Push 完成并默认 append-only，不进入 Commit Tree；Issue Markdown 只是非权威
+投影。该消费只执行本地契约校验，不提供密码学保证。
 
 CI 失败必须走 Evidence → Reproduce → Root Cause → Fix → Local Verify → Commit SHA → Independent Review → Push → CI Again。
 `CHANGES_REQUESTED` 必须修复、测试、再次 Commit、Independent Review、Push、CI 和复审。新 SHA 会使旧 CI 与 Review

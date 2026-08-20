@@ -435,22 +435,6 @@ def retire_legacy_binding(repo: Path, target: Path, branch: str, base_branch: st
     return proofs, changed
 
 
-def adopt_retired_branch(repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> List[Dict[str, str]]:
-    state, proofs = observe_retirement_state(repo, target, branch, base_branch, target_kind, target_id)
-    retired = state["branch_sha"] == head and state["legacy_sha"] is None and state["retired_head_sha"] == head and state["retired_base_sha"] == base_sha and not state["worktree_registered"] and not state["target_exists"]
-    if not retired:
-        raise ContractError("BLOCKED", branch, "现有 Branch 既无完整身份 binding，也不是可验证的已退休 legacy Branch", "核对 retired refs 与精确 Branch/target 状态", proofs, details=state)
-    ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
-    transaction = "start\nverify refs/heads/{branch} {head}\ncreate {binding} {base}\nprepare\ncommit\n".format(branch=branch, head=head, binding=ref, base=base_sha)
-    proc = run_git(repo, "update-ref", "--stdin", input_text=transaction, reconcile_timeout=True)
-    proof = evidence("命令输出", "git update-ref --stdin <retired-branch identity adoption>", command_reference(proc), "保留旧 Branch 并原子添加完整 Work Item/Issue identity binding")
-    details, observed_proofs = observe_creation_state(repo, target, branch, ref)
-    if proc.returncode or details["observed_branch_sha"] != head or details["observed_binding_sha"] != base_sha:
-        changed = ["{}@{}".format(ref, base_sha)] if details["observed_binding_sha"] == base_sha else []
-        raise ContractError("FAIL", branch, "retired Branch identity adoption 失败、超时或后置状态不完整", "依据 observed Branch/Binding/target 状态重试 create", proofs + [proof] + observed_proofs, changed_targets=changed, details=details)
-    return proofs + [proof] + observed_proofs
-
-
 def read_worktree_records(repo: Path) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
     proc = run_git(repo, "worktree", "list", "--porcelain")
     proof = evidence(
@@ -698,7 +682,16 @@ def create(
         head = branch_head.stdout.strip().lower()
         identity_ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
         if run_git(repo, "show-ref", "--verify", "--quiet", identity_ref).returncode:
-            proofs.extend(adopt_retired_branch(repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, head))
+            retired_state, retired_proofs = observe_retirement_state(repo, target, branch, base_branch, target_kind, target_id)
+            proofs.extend(retired_proofs)
+            raise ContractError(
+                "BLOCKED",
+                branch,
+                "现有 Branch 缺少当前 Work Item/Issue 的精确 identity binding；identityless 或已退休 topic Branch 永不可被其他 Work Item 采用",
+                "为新 Issue 选择新的 topic；仅在有可证明原身份的人工迁移方案时保留归档 refs/commits 并显式迁移",
+                proofs,
+                details=retired_state,
+            )
         binding_proofs, _ = validate_binding(repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, head)
         proofs.extend(binding_proofs)
     else:
