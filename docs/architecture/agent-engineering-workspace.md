@@ -166,8 +166,10 @@ CI 失败必须走 Evidence → Reproduce → Root Cause → Fix → Local Verif
 Evidence 失效。
 
 `READY_TO_MERGE` 要求本地 Commit SHA、远端 Head SHA 和 PR Head SHA 一致，PR 关联正确，当前
-required CI 全部 `PASS`，独立 Review `APPROVED` 且没有未解决阻塞项。该状态不等于 Merge 授权，
-Agent 不执行 Merge 或自动合并；最终重要 Merge Approval 保留给人工。
+required CI 全部 `PASS`，独立 Review `APPROVED` 且没有未解决阻塞项，并且独立 Formal Testing 对同一
+精确 SHA 有 `PASS` Evidence。GitHub Delivery 只能报告 Provider、CI 与 Review Evidence；缺少由 Testing
+Workflow 按契约提供并核验的 Formal Testing Evidence 时，不得单独授予 `READY_TO_MERGE`。该状态不等于
+Merge 授权，Agent 不执行 Merge 或自动合并；最终重要 Merge Approval 保留给人工。
 
 ## 8. Environment Promotion 与 Release
 

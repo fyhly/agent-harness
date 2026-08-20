@@ -13,9 +13,10 @@ Artifact 完成 Production 验证。本文只编排既有 Workflow、Policy、Ro
   分派与交接遵循 [Collaboration](../policies/collaboration.md)。
 - Agent Teams 是可选执行方式，不是前置条件。不可用时可使用满足相同 Task Packet、隔离和独立性要求的普通
   Subagent 或人工执行者；没有合格执行者时为 `BLOCKED`，Coordinator 不得代做。
-- Role 与 Provider 分开记录。能力 `NOT_CONFIGURED` 表示未调用，依赖该能力的 Gate 为 `BLOCKED`；能力已
-  配置但因权限、网络、目标或执行者不可用时同样为 `BLOCKED`。状态遵循
-  [Provider Status](../policies/provider-status.md)，不得降级为虚假 `PASS`。
+- Role、Provider 能力状态与动作结果分开记录。能力 `NOT_CONFIGURED` 表示必要配置缺失或尚未验证；依赖动作
+  不得调用，其动作结果记录 `NOT_CONFIGURED`，依赖 Gate 为 `BLOCKED`。能力已配置但因权限、网络、目标或
+  执行者不可用时同样为 `BLOCKED`。状态遵循 [Provider Status](../policies/provider-status.md)，不得降级为虚假
+  `PASS`。
 
 ## 输入
 
@@ -42,10 +43,11 @@ Coordinator 分派 Developer
 → READY_TO_MERGE
 → ASK_HUMAN：明确 Merge 决定
 → 人工 Merge，并从默认分支验证 Commit
-→ [有真实发布范围] Build Once → 同一 Digest → Daily → Staging
-→ ASK_HUMAN：绑定本次 Release/Commit/Digest/范围/窗口/方案的 Production Approval
-→ Production 部署 → 验证 → 稳定观察窗
-→ RELEASED | ROLLED_BACK | FAIL | BLOCKED
+├─ [无真实发布范围] 适用 DoD PASS → Issue 交付实现完成 → 父 Work Item 完成条件 PASS 时标记 DONE
+└─ [有真实发布范围] Build Once → 同一 Digest → Daily → Staging
+   → ASK_HUMAN：绑定本次 Release/Commit/Digest/范围/窗口/方案的 Production Approval
+   → Production 部署 → 验证 → 稳定观察窗
+   → RELEASED | ROLLED_BACK | FAIL | BLOCKED
 ```
 
 ### 1. 实现与本地冻结
@@ -93,8 +95,9 @@ Developer Fix → Local Verify → Self Review → New Commit SHA
    `RELEASED`。已验证回滚为 `ROLLED_BACK`，不得记为成功发布。
 
 若本次变更经 Evidence 确认没有运行时发布范围，则 Build、Artifact、Promotion 和 Release 为
-`NOT_APPLICABLE`：按 [Definition of Done](../policies/definition-of-done.md) 结算其余适用条件，不创建 Release
-记录、占位 Artifact 或虚假部署 Evidence，也不得输出 `RELEASED`。
+`NOT_APPLICABLE`：按 [Definition of Done](../policies/definition-of-done.md) 结算其余适用条件。适用 DoD
+`PASS` 后记录 Issue 交付实现完成；只有父 Work Item 的全部完成条件也有 `PASS` Evidence 时，才将其状态标记
+为 `DONE`。此分支不创建 Release 记录、占位 Artifact 或虚假部署 Evidence，终态不得输出 `RELEASED`。
 
 ## 输出与状态
 
@@ -106,4 +109,5 @@ Commit/Digest/环境 Evidence，并输出一个有边界的下一动作：
 - `ASK_HUMAN`：需要 Merge、Production Approval 或其他强制人工决定，受影响流程保持 `BLOCKED`；
 - `BLOCKED`：执行者、Provider、权限、依赖、版本绑定、决策或可信 Evidence 缺失；
 - `FAIL`：已执行验证或动作失败，停止推进并进入修复/排障；
+- Issue 交付实现完成 / Work Item `DONE`：仅适用于无真实发布范围且各自适用 DoD 已有 `PASS` Evidence；
 - `RELEASED | ROLLED_BACK`：仅适用于存在真实发布范围且 Release Workflow 达到对应终态。
