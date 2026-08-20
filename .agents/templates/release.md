@@ -2,7 +2,7 @@
 
 ## 元数据
 
-- Release ID：`REL-<YYYYMMDD>-<小写 kebab-case slug>`
+- Release ID：`<新日期型 Requirement 使用 REL-YYYYMMDD-slug；旧 Requirement 与其他四类使用 REL-至少三位序号>`
 - 父工作项：`<相对链接>`
 - 状态：`<BLOCKED|RELEASED|ROLLED_BACK|FAIL>`
 - 负责人：`<负责人>`
