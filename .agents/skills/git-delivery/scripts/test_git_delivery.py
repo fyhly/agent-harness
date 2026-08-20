@@ -380,6 +380,7 @@ exec "$REAL_GIT" "$@"
         arguments = ["--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", sha, "--review-attempt", "1", "--review-receipt", str(canonical)]
         for mutation in (
             {"evidence": []}, {"evidence": [" "]}, {"evidence": [None]}, {"work_item": "REQ-999"},
+            {"attempt": True}, {"attempt": False}, {"attempt": 1.0}, {"attempt": 0}, {"attempt": -1}, {"attempt": "1"},
         ):
             with self.subTest(mutation=mutation):
                 canonical.write_text(json.dumps(dict(base_payload, **mutation)), encoding="utf-8")

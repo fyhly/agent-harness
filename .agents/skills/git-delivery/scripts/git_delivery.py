@@ -1126,7 +1126,9 @@ def validate_review_authorization(target: Path, reviewer: Optional[str], verdict
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 不是可读 JSON", "修复父 Work Item receipt 后重试", proofs, details=details) from exc
     expected = {"evidence_owner": "work-item", "work_item": work_item, "issue": issue, "reviewer": reviewer, "verdict": "APPROVED", "reviewed_sha": local_sha, "attempt": int(attempt)}
-    if not isinstance(payload, dict) or any(payload.get(key) != value for key, value in expected.items()):
+    if not isinstance(payload, dict) or type(payload.get("attempt")) is not int or payload["attempt"] < 1:
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt attempt 必须是正整数", "由父 Work Item Evidence owner 写入正整数 attempt", proofs, details=details)
+    if any(payload.get(key) != value for key, value in expected.items()):
         raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 身份、Reviewer、verdict、SHA 或 attempt 不精确匹配", "由父 Work Item Evidence owner 为当前 SHA 写入 receipt", proofs, details=details)
     evidence_items = payload.get("evidence")
     if not isinstance(evidence_items, list) or not evidence_items or any(not isinstance(item, str) or not item.strip() for item in evidence_items):
