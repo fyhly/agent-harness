@@ -84,6 +84,25 @@ agent-harness/
 `issue-topic` 不包含 Work Item ID、Issue 序号或 Service ID。仓库中已存在的 `chore/*` 分支是本约束确立前的
 历史命名，不作为新分支的样板。
 
+#### Work Item 记录的分支归属
+
+`work/` 下的真实 Work Item 实例是任务上下文，不是通用协议，因此与 `services.yaml` 遵循同一规则：
+
+| 分支 | `work/` 内容 |
+| --- | --- |
+| `master` | 只保留五个分类目录与各自 `README.md`，不含任何真实 Work Item 实例 |
+| 工作分支 | 保存该任务的 Work Item、Issue、Plan、Decision 和 Release 记录 |
+
+因此：
+
+- Work Item 记录进版本控制（可 Review、有历史、可恢复），但**只在其工作分支上**；
+- 合入 `master` 的分支不得包含 `work/` 下的实例文件。一条分支若同时含协议改动与 Work Item 记录，必须拆分：
+  协议改动单独成分支合入 `master`，记录留在工作分支；
+- 承载 Work Item 记录的工作分支**不可在合并后删除**——它是这些记录的唯一版本化位置。Issue 级开发分支在其
+  改动合入 `master` 后可以删除，但承载记录的父分支必须保留。
+
+同一理由适用于业务分支：`services.yaml` 映射与 Service Deployment Runbook 只在业务分支，不反向合入 `master`。
+
 ### 3.2 层级职责契约
 
 本节是各层职责的唯一权威定义。任何一段正文放在哪一层，由「该层只回答什么」决定；不属于本层的内容只保留
@@ -129,11 +148,13 @@ agent-harness/
 3. 每条规则只有一处权威正文；其余出现位置只能是链接。
 4. 长期文档（`AGENTS.md`、`README.md`、`.agents/`、`docs/`）不包含运行时或 Provider 状态断言。
 5. 全部内部相对链接可解析，无断链。
-6. Workflow 的状态词表一致：`BLOCKED`、`ASK_HUMAN`、`FAIL`、`NOT_CONFIGURED`；额外状态必须在该 Workflow
-   中说明理由。
+6. Workflow 的状态词表一致：`BLOCKED`、`ASK_HUMAN`、`FAIL`、`NOT_CONFIGURED`。该阶段结构上不可能触发的状态
+   可以省略，但必须在该 Workflow 中说明为何不适用；额外状态同样必须在该 Workflow 中说明理由。
 7. 通用交付链不把 Repository 强制路由到特定 Provider；Provider 由 `docs/system/services.yaml` 的实际来源
    与逐次 preflight 决定。
 8. Workspace 顶层不出现被禁止的目录；`work/` 下不出现全局 `issues/`、`plans/`、`releases/`。
+9. `master` 的 `work/` 只含五个分类目录与各自 `README.md`，不含任何真实 Work Item 实例（见 §3.1「Work Item
+   记录的分支归属」）。
 
 ## 4. Agent 协议
 

@@ -169,6 +169,17 @@ Issue 指针、总进度或重复状态。没有 Issue 时记录 Issue 总数为
 `postmortem.md`；`docs/postmortems/` 只提炼可跨事故复用的长期知识。`.codex-handoff/` 是实施交接
 材料，不是项目正式文档写入目标。
 
+## 分支归属
+
+Work Item 实例进版本控制，但只在其工作分支上；`master` 的 `work/` 只保留五个分类目录与各自 `README.md`。
+权威正文见[架构 §3.1](../docs/architecture/agent-engineering-workspace.md)的「Work Item 记录的分支归属」。
+
+三条直接后果：
+
+1. 合入 `master` 的分支不得包含 `work/` 下的实例文件；分支若同时含协议改动与 Work Item 记录，必须拆分。
+2. 承载 Work Item 记录的工作分支不可在合并后删除——它是这些记录的唯一版本化位置。
+3. Issue 级开发分支的改动合入 `master` 后可以删除该分支，但记录所在的父分支必须保留。
+
 ## 一致性检查
 
 创建或修改 Work Item 后至少检查：
@@ -178,6 +189,7 @@ Issue 指针、总进度或重复状态。没有 Issue 时记录 Issue 总数为
 3. `plans/` 除 `overview.md` 外的每个文件都有同名 Issue，且所有 Development Ready Issue 都有唯一
    同名 Plan；
 4. `DONE`、Release 或 Gate 结论都有当前证据，未知或未配置未被写成成功；
-5. 相关架构、系统知识、ADR、测试、运行手册和长期文档引用没有冲突或重复正文。
+5. 相关架构、系统知识、ADR、测试、运行手册和长期文档引用没有冲突或重复正文；
+6. 准备合入 `master` 的分支不含 `work/` 下的实例文件。
 
 没有真实请求与证据时，不创建真实、示例或占位 Work Item 目录。
