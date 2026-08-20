@@ -11,9 +11,9 @@
   固定映射，也不得把 Provider 可用解释为角色已就绪。
 - Work Item Owner 对范围、优先级和人工决定负责；Architect 对架构边界和已批准设计负责。两者只有在收到
   有效 Developer 分派后才可实施写入。
-- Main Agent 可承担 Coordinator。在 Implementation Delivery 中，Main Agent/Coordinator 只编排、检查
-  Gate、维护 Work Item 调度状态和汇总 Handoff；不得执行任何实现写入，也不得替代 Developer、Reviewer
-  或 Tester。实现写入包括代码、测试、协议、模板和实现所需文档。
+- Main Agent 可承担 Coordinator。在 [Implementation Delivery](../workflows/implementation-delivery.md) 中，
+  Main Agent/Coordinator 只编排、检查 Gate、维护 Work Item 调度状态和汇总 Handoff；不得执行任何实现
+  写入，也不得替代 Developer、Reviewer 或 Tester。实现写入包括代码、测试、协议、模板和实现所需文档。
 - 一个 Issue 同一时刻只能有一个 Developer Owner。Developer、Reviewer 和 Tester 必须使用相互独立的
   执行实例；任一角色不得批准或正式测试自己编写、实质修改的变更。
 

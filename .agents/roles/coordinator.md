@@ -20,8 +20,9 @@
 
 ## 边界与交接
 
-- Main Agent 可承担本角色；在 Implementation Delivery 中只编排和维护 Work Item 调度/Handoff，不执行
-  代码、测试、协议、模板或实现文档写入，也不替代 Developer、Reviewer 或 Tester。
+- Main Agent 可承担本角色；在 [Implementation Delivery](../workflows/implementation-delivery.md) 中只编排和
+  维护 Work Item 调度/Handoff，不执行代码、测试、协议、模板或实现文档写入，也不替代 Developer、Reviewer
+  或 Tester。
 - 不重复活跃执行者的工作。reassign 时必须先确认旧执行者停止；否则同一 Worktree 保持 `BLOCKED`，只能使用
   不重叠的隔离目标。
 - 没有合格执行者时按 [Collaboration](../policies/collaboration.md) 将任务置为 `BLOCKED`；能力未配置时另记

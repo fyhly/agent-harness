@@ -50,6 +50,7 @@ Documentation Maintenance 贯穿所有阶段。
 | [Maintenance](maintenance.md) | 依赖、Runtime、配置和例行工程维护 |
 | [Planning](planning.md) | 将父 Work Item 拆为可独立交付的 Issue 和 Plan |
 | [Development](development.md) | 在 Issue 级隔离区实现代码与测试 |
+| [Implementation Delivery](implementation-delivery.md) | 由 Main Agent 只编排独立实现、Review、测试、人工 Merge 与适用发布闭环 |
 | [Troubleshooting](troubleshooting.md) | 用证据驱动的受限循环定位并修复根因 |
 | [Review](review.md) | 开发者自审、独立 Review、修复和复审 |
 | [Testing](testing.md) | 在 Review `APPROVED` 后按三级范围与四级环境执行版本绑定的 Formal Testing |
