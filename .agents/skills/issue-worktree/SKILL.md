@@ -17,7 +17,10 @@ python3 .agents/skills/issue-worktree/scripts/worktree.py <create|inspect|cleanu
   --workspace-root <path> \
   --work-item <REQ-NNN|REQ-YYYYMMDD-slug|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
   --issue <ISSUE-NNN-slug|ISSUE-YYYYMMDD-slug> \
-  --service <lowercase-kebab-case|workspace>
+  --target-kind <workspace|service> \
+  [--service <lowercase-kebab-case>] \
+  --base-branch <verified-branch> \
+  --base-sha <full-commit-sha>
 ```
 
 ## 输入契约
@@ -40,28 +43,48 @@ inputs:
     type: string
     required: true
     source: Work Item
-    validation: 新 Requirement 接受 ^REQ-[0-9]{8}-<slug>$；旧 Requirement 与其他四类保持既有序号格式
+    validation: 日期型仅接受真实日历日 REQ-YYYYMMDD-slug；旧 Requirement 与其他四类仅接受序号格式
     sensitive: false
   issue:
     type: string
     required: true
     source: Issue
-    validation: 接受旧 ^ISSUE-[0-9]{3,}-<slug>$ 与新 ^ISSUE-[0-9]{8}-<slug>$
+    validation: 日期型 Requirement 只搭配真实日期型 Issue；五类旧 Work Item 只搭配旧序号 Issue
+    sensitive: false
+  target_kind:
+    type: enum(workspace, service)
+    required: true
+    source: 调用方确认的交付目标
+    validation: workspace 不接受 --service；service 必须提供 --service
     sensitive: false
   service:
     type: string
+    required: target_kind=service 时
+    source: System Knowledge
+    validation: 小写 kebab-case；字面值 workspace 仍表示 repos/workspace，不表示外层 Workspace
+    sensitive: false
+  base_branch:
+    type: string
     required: true
-    source: System Knowledge 或 Workspace protocol
-    validation: 小写 kebab-case；保留值 workspace 表示外层 Workspace Repository
+    source: 已验证创建基线
+    validation: 必须是 Repo 内现存本地 Branch
+    sensitive: false
+  base_sha:
+    type: full commit SHA
+    required: true
+    source: 已验证创建基线
+    validation: 创建时 Base Branch 必须精确指向该 SHA；复用时绑定 Ref 必须仍指向该 SHA 且 SHA 是 HEAD 祖先
     sensitive: false
 ```
 
 固定解析结果为：
 
 ```text
-Repo:     repos/<service>/；service=workspace 时为 <workspace-root>/
-Worktree: worktrees/<work-item>/<issue>-<service>/
-Branch:   <type>/<issue-topic>
+workspace: Repo=<workspace-root>/；Worktree=.../<issue>-workspace/
+service:   Repo=repos/<service>/；Worktree=.../<issue>-<service>/
+service ID workspace: Repo=repos/workspace/；Worktree=.../<issue>-service-workspace/
+Branch:    <type>/<issue-topic>
+Binding:   refs/dsh/issue-bases/<branch>/<target-kind>/<target-id>/<base-branch>
 ```
 
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
@@ -90,8 +113,10 @@ details: 已解析的 Repo、Worktree、Branch、HEAD 与 clean 状态；不适�
 
 ## 安全契约
 
-- 只读取目标 Repo（`repos/<service>/` 或 `service=workspace` 时的 Workspace 根）和 Git 元数据；只创建或
-  移除固定 Worktree、创建映射 Branch。
+- 只读取显式 `target_kind` 映射的目标 Repo 与 Git 元数据；只创建或移除固定 Worktree、映射 Branch 和
+  namespaced Base Binding Ref。Branch 与 Binding Ref 在一次 `git update-ref --stdin` 事务中创建。
+- `create` 从完整 Base SHA 创建，且当时 Base Branch 必须精确指向它；`inspect`/`cleanup` 验证绑定 Ref 与
+  ancestry，但允许 Base Branch 后续正常前进。
 - 目标 Repo 必须是具有真实 `.git/` 目录的独立、干净 Git 基准 Worktree；不得是 linked worktree、
   Submodule 或符号链接。
 - `repos/`、`worktrees/`、Work Item 目录和目标路径解析后必须留在 Workspace 内；拒绝 `..`、

@@ -178,10 +178,10 @@ headRefOid` 取快照。两个快照必须相同且等于 `local_head_sha`；读
 CI `FAIL` 必须交给 [Troubleshooting](../../workflows/troubleshooting.md)：
 
 ```text
-Evidence → Reproduce → Root Cause → Fix → Local Verify → Push → CI Again
+Evidence → Reproduce → Root Cause → Fix → Local Verify → Commit SHA → Independent Review → Push → CI Again
 ```
 
-Fix 完成本地验证后仍须通过 Git Delivery 产生新 Commit 再 Push。新 Push 后旧 SHA 的 CI Evidence
+Fix 完成本地验证后仍须通过 Git Delivery 产生新 Commit，并先完成该 SHA 的 Independent Review 再 Push。新 Push 后旧 SHA 的 CI Evidence
 立即失效，必须重新 `inspect-pr` 和 `required-ci-status`。
 
 ### `review-status`

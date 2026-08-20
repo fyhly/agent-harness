@@ -44,6 +44,7 @@ class GitDeliveryTest(unittest.TestCase):
         self.git(self.workspace, "add", ".gitignore", "README.md")
         self.git(self.workspace, "commit", "-m", "workspace initial")
         self.git(self.workspace, "branch", "-M", "master")
+        self.workspace_base_sha = self.git(self.workspace, "rev-parse", "HEAD").stdout.strip()
         self.git(self.repo, "init")
         self.git(self.repo, "config", "user.email", "local-test@example.invalid")
         self.git(self.repo, "config", "user.name", "Local Test")
@@ -51,11 +52,13 @@ class GitDeliveryTest(unittest.TestCase):
         self.git(self.repo, "add", "value.txt")
         self.git(self.repo, "commit", "-m", "initial")
         self.git(self.repo, "branch", "-M", "main")
+        self.repo_base_sha = self.git(self.repo, "rev-parse", "HEAD").stdout.strip()
         self.run_ok("git", "init", "--bare", str(self.remote))
         self.git(self.repo, "remote", "add", "origin", str(self.remote))
         self.git(self.repo, "push", "origin", "main:refs/heads/main")
         self.git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
         self.git(self.repo, "worktree", "add", "-b", BRANCH, str(self.target), "HEAD")
+        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/service/tiny-service/main".format(BRANCH), self.repo_base_sha)
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -121,6 +124,29 @@ exit "$status"
         env["GIT_POST_SUCCESS_SLEEP"] = "31"
         return env
 
+    def mutating_index_env(self) -> dict:
+        wrapper_dir = self.base / "git-wrapper-mutate-index"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+matched=0
+for argument in "$@"; do
+  if [ "$argument" = "commit-tree" ]; then matched=1; fi
+done
+if [ "$matched" -eq 1 ]; then
+  printf 'late\n' > "$MUTATE_WORKTREE/late.txt"
+  "$REAL_GIT" -C "$MUTATE_WORKTREE" add late.txt
+fi
+exec "$REAL_GIT" "$@"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "MUTATE_WORKTREE": str(self.target)})
+        return env
+
     def redirecting_git_env(self, target: Path) -> dict:
         wrapper_dir = self.base / "git-wrapper-redirect"
         wrapper_dir.mkdir()
@@ -160,21 +186,26 @@ exec "$REAL_GIT" "$@"
         extra: list = None,
         work_item: str = "REQ-001",
         issue: str = "ISSUE-001-deliver-story",
+        target_kind: str = "service",
         service: str = "tiny-service",
+        base_branch: str = None,
+        base_sha: str = None,
     ) -> dict:
+        if base_branch is None:
+            base_branch = "master" if target_kind == "workspace" else "main"
+        if base_sha is None:
+            base_sha = self.workspace_base_sha if target_kind == "workspace" else self.repo_base_sha
         command = [
-            sys.executable,
-            str(SCRIPT),
-            action,
-            "--workspace-root",
-            str(self.workspace),
-            "--work-item",
-            work_item,
-            "--issue",
-            issue,
-            "--service",
-            service,
+            sys.executable, str(SCRIPT), action,
+            "--workspace-root", str(self.workspace),
+            "--work-item", work_item,
+            "--issue", issue,
+            "--target-kind", target_kind,
+            "--base-branch", base_branch,
+            "--base-sha", base_sha,
         ]
+        if service is not None:
+            command.extend(("--service", service))
         if remote is not None:
             command.extend(("--remote", remote))
         if message is not None:
@@ -238,7 +269,7 @@ exec "$REAL_GIT" "$@"
         commit_result = self.invoke(
             "commit",
             message="feat: command reports failure after commit",
-            env=self.failing_git_env("commit"),
+            env=self.failing_git_env("update-ref"),
         )
         after = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
         self.assertEqual(commit_result["status"], "FAIL")
@@ -253,25 +284,38 @@ exec "$REAL_GIT" "$@"
         self.assertTrue(any("refs/heads/{}".format(BRANCH) in target for target in push_result["changed_targets"]))
         self.assertTrue(any(".upstream=" in target for target in push_result["changed_targets"]))
 
-    def test_commit_postcondition_failure_reports_new_head(self) -> None:
-        hook = self.repo / ".git" / "hooks" / "pre-commit"
-        hook.write_text(
-            """#!/bin/sh
-printf 'hook-added\n' > hook-added.txt
-git add hook-added.txt
-""",
-            encoding="utf-8",
-        )
-        hook.chmod(0o755)
+    def test_nonzero_after_commit_tree_reports_dangling_object_without_moving_branch(self) -> None:
         before = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
         self.stage_delivery_change()
-        failed = self.invoke("commit", message="test: hook changes frozen tree")
-        actual = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
+        frozen = self.git(self.target, "write-tree").stdout.strip()
+        failed = self.invoke("commit", message="test: report dangling object", env=self.failing_git_env("commit-tree"))
+        dangling = failed["details"]["dangling_commit_sha"]
         self.assertEqual(failed["status"], "FAIL")
-        self.assertNotEqual(actual, before)
-        self.assertEqual(failed["details"]["local_sha"], actual)
-        self.assertEqual(failed["details"]["commit_sha"], actual)
-        self.assertTrue(any(actual in target for target in failed["changed_targets"]))
+        self.assertEqual(self.git(self.target, "rev-parse", "HEAD").stdout.strip(), before)
+        self.assertEqual(self.git(self.target, "rev-parse", "{}^{{tree}}".format(dangling)).stdout.strip(), frozen)
+        self.assertEqual(failed["changed_targets"], [])
+
+    def test_commit_uses_frozen_tree_and_does_not_run_mutating_hook(self) -> None:
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        hook.write_text("#!/bin/sh\nprintf 'hook-added\\n' > hook-added.txt\ngit add hook-added.txt\n", encoding="utf-8")
+        hook.chmod(0o755)
+        self.stage_delivery_change()
+        frozen = self.git(self.target, "write-tree").stdout.strip()
+        committed = self.invoke("commit", message="test: exact frozen tree")
+        self.assertEqual(committed["status"], "PASS")
+        actual = committed["details"]["commit_sha"]
+        self.assertEqual(self.git(self.target, "rev-parse", "{}^{{tree}}".format(actual)).stdout.strip(), frozen)
+        self.assertFalse((self.target / "hook-added.txt").exists())
+
+    def test_index_mutation_after_guard_cannot_change_committed_tree(self) -> None:
+        self.stage_delivery_change()
+        frozen = self.git(self.target, "write-tree").stdout.strip()
+        result = self.invoke("commit", message="test: resist index race", env=self.mutating_index_env())
+        self.assertEqual(result["status"], "FAIL")
+        committed = result["details"]["commit_sha"]
+        self.assertEqual(self.git(self.target, "rev-parse", "{}^{{tree}}".format(committed)).stdout.strip(), frozen)
+        self.assertNotEqual(self.git(self.target, "write-tree").stdout.strip(), frozen)
+        self.assertNotIn("late.txt", self.git(self.target, "ls-tree", "-r", "--name-only", committed).stdout.splitlines())
 
     def test_timeout_after_real_commit_or_push_reports_observed_changes(self) -> None:
         before = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
@@ -279,7 +323,7 @@ git add hook-added.txt
         commit_result = self.invoke(
             "commit",
             message="feat: command times out after commit",
-            env=self.delayed_git_env("commit"),
+            env=self.delayed_git_env("update-ref"),
         )
         after = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
         self.assertEqual(commit_result["status"], "FAIL")
@@ -528,6 +572,7 @@ done
             target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
             target.parent.mkdir()
             self.git(self.repo, "worktree", "add", "-b", branch, str(target), "HEAD")
+            self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch), self.repo_base_sha)
             with self.subTest(work_item=work_item):
                 inspected = self.invoke("inspect", work_item=work_item, issue=issue)
                 self.assertEqual(inspected["status"], "PASS")
@@ -540,6 +585,7 @@ done
         target = self.workspace / "worktrees" / work_item / "{}-workspace".format(issue)
         target.parent.mkdir()
         self.git(self.workspace, "worktree", "add", "-b", branch, str(target), "HEAD")
+        self.git(self.workspace, "update-ref", "refs/dsh/issue-bases/{}/workspace/workspace/master".format(branch), self.workspace_base_sha)
         (target / "change.txt").write_text("ready\n", encoding="utf-8")
         self.git(target, "add", "change.txt")
         committed = self.invoke(
@@ -547,11 +593,31 @@ done
             message="docs: update git rules",
             work_item=work_item,
             issue=issue,
-            service="workspace",
+            target_kind="workspace",
+            service=None,
         )
         self.assertEqual(committed["status"], "PASS")
         self.assertTrue(Path(committed["details"]["repo"]).samefile(self.workspace))
         self.assertEqual(committed["details"]["branch"], branch)
+        self.assertEqual(committed["details"]["guard"]["tree"], committed["details"]["frozen_tree"])
+
+    def test_workspace_commit_invokes_guard_before_ref_side_effect(self) -> None:
+        work_item = "REQ-20260820-simplify-workflow"
+        issue = "ISSUE-20260820-block-instance"
+        branch = "feature/block-instance"
+        target = self.workspace / "worktrees" / work_item / "{}-workspace".format(issue)
+        target.parent.mkdir()
+        self.git(self.workspace, "worktree", "add", "-b", branch, str(target), self.workspace_base_sha)
+        self.git(self.workspace, "update-ref", "refs/dsh/issue-bases/{}/workspace/workspace/master".format(branch), self.workspace_base_sha)
+        instance = target / "work/requirements/REQ-20260820-example/requirement.md"
+        instance.parent.mkdir(parents=True)
+        instance.write_text("instance\n", encoding="utf-8")
+        self.git(target, "add", str(instance.relative_to(target)))
+        before = self.git(target, "rev-parse", "HEAD").stdout.strip()
+        blocked = self.invoke("commit", message="test: must block", work_item=work_item, issue=issue, target_kind="workspace", service=None)
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(self.git(target, "rev-parse", "HEAD").stdout.strip(), before)
+        self.assertIn(str(instance.relative_to(target)), self.git(target, "diff", "--cached", "--name-only").stdout.splitlines())
 
     def test_active_merge_state_is_blocked_before_commit(self) -> None:
         (self.target / "branch-only.txt").write_text("branch\n", encoding="utf-8")

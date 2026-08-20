@@ -21,7 +21,10 @@ python3 .agents/skills/git-delivery/scripts/git_delivery.py <inspect|commit|push
   --workspace-root <path> \
   --work-item <REQ-NNN|REQ-YYYYMMDD-slug|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
   --issue <ISSUE-NNN-slug|ISSUE-YYYYMMDD-slug> \
-  --service <lowercase-kebab-case|workspace> \
+  --target-kind <workspace|service> \
+  [--service <lowercase-kebab-case>] \
+  --base-branch <verified-branch> \
+  --base-sha <full-commit-sha> \
   [--message <commit-message>] \
   [--remote <remote-name>]
 ```
@@ -48,19 +51,37 @@ inputs:
     type: string
     required: true
     source: Work Item
-    validation: 新 Requirement 接受 ^REQ-[0-9]{8}-<slug>$；旧 Requirement 与其他四类保持既有序号格式
+    validation: 日期型仅接受真实日历日 Requirement；其余五类旧格式只接受序号
     sensitive: false
   issue:
     type: string
     required: true
     source: Issue
-    validation: 接受旧 ^ISSUE-[0-9]{3,}-<slug>$ 与新 ^ISSUE-[0-9]{8}-<slug>$
+    validation: 日期型 Requirement 只搭配真实日期型 Issue；五类旧 Work Item 只搭配旧序号 Issue
+    sensitive: false
+  target_kind:
+    type: enum(workspace, service)
+    required: true
+    source: 已验证交付目标
+    validation: workspace 不接受 --service；service 必须提供 --service
     sensitive: false
   service:
     type: string
+    required: target_kind=service 时
+    source: System Knowledge
+    validation: 小写 kebab-case；字面值 workspace 仍映射 repos/workspace
+    sensitive: false
+  base_branch:
+    type: string
     required: true
-    source: System Knowledge 或 Workspace protocol
-    validation: 小写 kebab-case；保留值 workspace 表示外层 Workspace Repository
+    source: Issue Worktree Evidence
+    validation: 必须是绑定 Ref 中的精确 Base Branch
+    sensitive: false
+  base_sha:
+    type: full commit SHA
+    required: true
+    source: Issue Worktree Evidence
+    validation: 必须匹配绑定 Ref，且是当前 Issue HEAD 祖先
     sensitive: false
   message:
     type: string
@@ -79,9 +100,11 @@ inputs:
 固定解析结果为：
 
 ```text
-Repo:     repos/<service>/；service=workspace 时为 <workspace-root>/
-Worktree: worktrees/<work-item>/<issue>-<service>/
-Branch:   <type>/<issue-topic>
+workspace: Repo=<workspace-root>/；Worktree=.../<issue>-workspace/
+service:   Repo=repos/<service>/；Worktree=.../<issue>-<service>/
+service ID workspace: Repo=repos/workspace/；Worktree=.../<issue>-service-workspace/
+Branch:    <type>/<issue-topic>
+Binding:   refs/dsh/issue-bases/<branch>/<target-kind>/<target-id>/<base-branch>
 ```
 
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
@@ -92,8 +115,9 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
 
 - `inspect`：解析唯一实际 Push Target，只读返回本地 HEAD、Upstream 配置及本地跟踪 SHA、真实远端
   Branch SHA、staged / unstaged / untracked 状态；错误 Upstream 或多个 Push URL 返回 `BLOCKED`。
-- `commit`：只提交调用前已显式 staged 的变更。存在 unstaged、untracked、冲突或空 Index 时返回
-  `BLOCKED`；成功后返回真实 Commit SHA。
+- `commit`：以 `git write-tree` 冻结调用前显式 staged Tree，内置调用 master path guard 验证同一 Tree，
+  再用 `git commit-tree` 创建单父 Commit，并以带旧 HEAD 的 `git update-ref` compare-and-swap 原子推进
+  Branch。存在 unstaged、untracked、冲突或空 Index 时 `BLOCKED`；冻结后 Index 改变不能改变 Commit Tree。
 - `push`：要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的 Remote，以及无法确认或等于
   目标 Branch 的远端默认分支；通过命令级负向选项关闭 all、tags、follow-tags、prune、delete、
   force、递归 Submodule、签名和 Push Option，只向唯一实际 Push Target 执行同名 Branch 的
@@ -105,20 +129,19 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
 `commit` 或 `push` 命令返回非零或超时时仍必须尽力回读实际 HEAD、Remote 和 Upstream，按前后差异
 填写 `changed_targets`；后置状态不完整时不得盲目重试或声称未产生副作用。
 
-所有动作都先验证 Repo 基准 clean、Repo / Worktree / Branch / Git Worktree 登记关系一致。
+所有动作都先验证 canonical Repo 顶层、Worktree 顶层、common-dir、Branch、Worktree 登记关系、完整 Base
+SHA、namespaced Binding Ref 与 ancestry；不信任环境注入的 Git 路径或配置变量。
 
 ## Master path guard
 
-目标 Base 为 `master` 时，在 Commit 前执行：
+`commit` 总是在 `write-tree` 后内置调用 Guard，并将 exact Tree SHA 与已验证的 Repository/Worktree、
+`target_kind`/`target_id`、Issue Branch、Base Branch/SHA 一并传入。Guard 重新验证 canonical Git Context 与
+Binding Ref，只有已验证 `target_kind=workspace` 且 `base_branch=master` 时应用 `work/` 限制。
 
-```text
-python3 .agents/skills/git-delivery/scripts/master_path_guard.py \
-  --repository-root <issue-worktree> --target-branch master
-```
-
-Guard 检查当前 Index 的 tracked/staged 目标树；只允许 `work/README.md` 以及 requirements、bugs、incidents、
-tech-debt、maintenance 五类目录的 `README.md`，其他 `work/` 路径返回 `BLOCKED`。非 `master` 目标直接
-`PASS`，所以业务分支仍可跟踪真实 Work Item。目标 Base 未知时必须先确认，不得跳过 Guard 并声称安全。
+Guard 以 `git ls-tree -r -z --name-only <tree> -- work` 检查 exact Tree；只允许 `work/README.md` 以及
+requirements、bugs、incidents、tech-debt、maintenance 五类目录的 `README.md`。其他 `work/` 路径（包括
+特殊字符路径及 rename 进入的实例）返回 `BLOCKED`。独立 CLI 仅用于诊断；Git Delivery 不依赖调用方先跑
+Guard，因此不存在 guard 后再 stage 的窗口。
 
 ## 输出契约
 
@@ -135,6 +158,11 @@ details:
   repo: 解析后的 Repo
   worktree: 解析后的 Worktree
   branch: 确定性 Branch
+  target_kind: workspace 或 service
+  target_id: workspace 或 Service ID
+  base_branch: 绑定 Base Branch
+  base_sha: 绑定的完整 Base SHA
+  frozen_tree: commit 时 guard 与 commit 共用的 exact Tree SHA
   local_sha: 本地 Commit SHA
   upstream_sha: 本地 Upstream 跟踪 Ref SHA 或 null
   remote_sha: 真实远端 Branch SHA 或 null
@@ -148,8 +176,8 @@ details:
   worktree_status: staged、unstaged 与 untracked 文件列表
 ```
 
-`PASS` 只证明本次本地 Git 动作满足契约。调用方仍须用真实 Provider 完成 PR / MR、CI、独立
-Review 和后续 Gate。
+`commit PASS` 只产生可审查的本地 SHA；必须先 Independent Review，再允许 `push`，随后才创建 PR / MR、
+运行 required CI 与 Formal Testing。
 
 ## 安全契约
 

@@ -148,8 +148,8 @@ LOCAL_READY
 `github-cli` 创建或检查 Draft PR，并读取真实 required CI 与 Review 状态。两类 Provider 与每次动作
 结果分开记录；工具、认证、目标或证据未配置时，能力返回 `NOT_CONFIGURED` 或 `BLOCKED`。
 
-CI 失败必须走 Evidence → Reproduce → Root Cause → Fix → Local Verify → Commit → Push → CI Again。
-`CHANGES_REQUESTED` 必须修复、测试、再次 Commit/Push、CI 和复审。新 SHA 会使旧 CI 与 Review
+CI 失败必须走 Evidence → Reproduce → Root Cause → Fix → Local Verify → Commit SHA → Independent Review → Push → CI Again。
+`CHANGES_REQUESTED` 必须修复、测试、再次 Commit、Independent Review、Push、CI 和复审。新 SHA 会使旧 CI 与 Review
 Evidence 失效。
 
 `READY_TO_MERGE` 要求本地 Commit SHA、远端 Head SHA 和 PR Head SHA 一致，PR 关联正确，当前

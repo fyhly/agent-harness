@@ -13,11 +13,13 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 
-WORK_ITEM_RE = re.compile(
-    r"^(?:REQ-(?:[0-9]{3,}|[0-9]{8}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*)|(?:BUG|INC|DEBT|MAINT)-[0-9]{3,})$"
-)
-ISSUE_RE = re.compile(r"^ISSUE-(?:[0-9]{3,}|[0-9]{8})-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+SLUG = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
+DATE_REQUIREMENT_RE = re.compile(r"^REQ-([0-9]{8})-(" + SLUG + r")$")
+LEGACY_WORK_ITEM_RE = re.compile(r"^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$")
+DATE_ISSUE_RE = re.compile(r"^ISSUE-([0-9]{8})-(" + SLUG + r")$")
+LEGACY_ISSUE_RE = re.compile(r"^ISSUE-([0-9]{3,})-(" + SLUG + r")$")
 SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 BRANCH_TYPES = {
     "REQ": "feature",
     "BUG": "fix",
@@ -35,6 +37,8 @@ class ContractError(Exception):
         cause: str,
         fix: str,
         proofs: Optional[List[Dict[str, str]]] = None,
+        changed_targets: Optional[List[str]] = None,
+        details: Optional[Dict[str, object]] = None,
     ) -> None:
         super().__init__(cause)
         self.status = status
@@ -42,6 +46,8 @@ class ContractError(Exception):
         self.cause = cause
         self.fix = fix
         self.proofs = proofs or []
+        self.changed_targets = changed_targets or []
+        self.details = details or {}
 
 
 class JsonParser(argparse.ArgumentParser):
@@ -87,19 +93,32 @@ def fail(exc: ContractError, proofs: Optional[List[Dict[str, str]]] = None) -> D
     return result(
         exc.status,
         exc.cause,
+        changed_targets=exc.changed_targets,
         proofs=exc.proofs or proofs,
         error={"location": exc.location, "cause": exc.cause, "fix": exc.fix},
         next_action=exc.fix,
+        details=exc.details,
     )
 
 
-def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+def git_env() -> Dict[str, str]:
+    env = os.environ.copy()
+    for name in list(env):
+        if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} or name.startswith("GIT_CONFIG"):
+            env.pop(name, None)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def run_git(cwd: Path, *args: str, input_text: Optional[str] = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
+        input=input_text,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         check=False,
+        env=git_env(),
     )
 
 
@@ -163,74 +182,81 @@ def require_git() -> None:
         )
 
 
-def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str]:
+def valid_date(value: str, location: str) -> None:
+    try:
+        parsed = datetime.datetime.strptime(value, "%Y%m%d")
+    except ValueError as exc:
+        raise ContractError("BLOCKED", location, "日期不是有效 YYYYMMDD：{}".format(value), "提供真实日历日期") from exc
+    if parsed.strftime("%Y%m%d") != value:
+        raise ContractError("BLOCKED", location, "日期不是规范 YYYYMMDD：{}".format(value), "提供八位 YYYYMMDD")
+
+
+def validate_work_identifiers(work_item: str, issue: str) -> str:
+    dated_item = DATE_REQUIREMENT_RE.fullmatch(work_item)
+    legacy_item = LEGACY_WORK_ITEM_RE.fullmatch(work_item)
+    if dated_item:
+        valid_date(dated_item.group(1), "work_item")
+        dated_issue = DATE_ISSUE_RE.fullmatch(issue)
+        if not dated_issue:
+            raise ContractError("BLOCKED", "issue", "日期型 Requirement 只能搭配日期型 Issue", "使用 ISSUE-YYYYMMDD-slug")
+        valid_date(dated_issue.group(1), "issue")
+        return dated_issue.group(2)
+    if not legacy_item:
+        raise ContractError("BLOCKED", "work_item", "Work Item 不符合日期型 Requirement 或旧五类格式", "按 SKILL.md 提供 Work Item")
+    legacy_issue = LEGACY_ISSUE_RE.fullmatch(issue)
+    if not legacy_issue:
+        raise ContractError("BLOCKED", "issue", "旧 Work Item 只能搭配旧序号 Issue", "使用 ISSUE-<sequence>-slug")
+    if len(legacy_issue.group(1)) == 8:
+        valid_date(legacy_issue.group(1), "issue")
+        raise ContractError("BLOCKED", "issue", "日期型 Issue 不能搭配旧 Work Item", "为日期型 Issue 使用日期型 Requirement")
+    return legacy_issue.group(2)
+
+
+def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str, str, str, str, str]:
     if sys.version_info < (3, 9):
-        raise ContractError(
-            "NOT_CONFIGURED",
-            "runtime.python",
-            "需要 Python 3.9 或更高版本",
-            "使用 Python 3.9+ 运行本脚本",
-        )
+        raise ContractError("NOT_CONFIGURED", "runtime.python", "需要 Python 3.9 或更高版本", "使用 Python 3.9+ 运行本脚本")
     require_git()
-    validate_identifier(args.work_item, WORK_ITEM_RE, "work_item")
-    validate_identifier(args.issue, ISSUE_RE, "issue")
-    validate_identifier(args.service, SERVICE_RE, "service")
+    topic = validate_work_identifiers(args.work_item, args.issue)
+    if not SHA_RE.fullmatch(args.base_sha):
+        raise ContractError("BLOCKED", "base_sha", "Base SHA 必须是完整 40/64 位十六进制", "提供完整 Base Commit SHA")
+    if args.target_kind == "workspace":
+        if args.service is not None:
+            raise ContractError("BLOCKED", "target", "workspace target 不接受 --service", "移除 --service 或改用 --target-kind service")
+        target_id = "workspace"
+    else:
+        if args.service is None:
+            raise ContractError("BLOCKED", "service", "service target 必须显式提供 --service", "提供真实 Service ID")
+        validate_identifier(args.service, SERVICE_RE, "service")
+        target_id = args.service
 
     raw_root = Path(args.workspace_root)
     if ".." in raw_root.parts:
-        raise ContractError(
-            "BLOCKED",
-            "workspace_root",
-            "workspace_root 不得包含 .. 路径段",
-            "传入规范化后的 Workspace 根路径",
-        )
+        raise ContractError("BLOCKED", "workspace_root", "workspace_root 不得包含 .. 路径段", "传入规范化后的 Workspace 根路径")
     root = raw_root.resolve()
     if not root.is_dir():
-        raise ContractError(
-            "BLOCKED",
-            "workspace_root",
-            "Workspace 根目录不存在：{}".format(root),
-            "传入现存 Workspace 根目录",
-        )
+        raise ContractError("BLOCKED", "workspace_root", "Workspace 根目录不存在：{}".format(root), "传入现存 Workspace 根目录")
 
     repos = root / "repos"
     worktrees = root / "worktrees"
     reject_symlink(repos, "repos")
     reject_symlink(worktrees, "worktrees")
     if not repos.is_dir() or not worktrees.is_dir():
-        raise ContractError(
-            "BLOCKED",
-            "workspace.layout",
-            "Workspace 必须包含真实的 repos/ 与 worktrees/ 目录",
-            "按架构基线创建 repos/ 与 worktrees/ 目录",
-        )
+        raise ContractError("BLOCKED", "workspace.layout", "Workspace 必须包含真实的 repos/ 与 worktrees/ 目录", "按架构基线创建 repos/ 与 worktrees/ 目录")
 
     item_dir = worktrees / args.work_item
-    target = item_dir / "{}-{}".format(args.issue, args.service)
-    repo = root if args.service == "workspace" else repos / args.service
+    suffix = "service-workspace" if args.target_kind == "service" and target_id == "workspace" else target_id
+    target = item_dir / "{}-{}".format(args.issue, suffix)
+    repo = root if args.target_kind == "workspace" else repos / target_id
     for path, location in ((item_dir, "work_item_path"), (target, "worktree_path"), (repo, "repo_path")):
         safe_path(root, path, location)
         reject_symlink(path, location)
     if item_dir.exists() and not item_dir.is_dir():
-        raise ContractError(
-            "BLOCKED",
-            "work_item_path",
-            "Work Item 固定路径被非目录对象占用：{}".format(item_dir),
-            "移除路径碰撞后重试",
-        )
+        raise ContractError("BLOCKED", "work_item_path", "Work Item 固定路径被非目录对象占用：{}".format(item_dir), "移除路径碰撞后重试")
     if target.exists() and not target.is_dir():
-        raise ContractError(
-            "BLOCKED",
-            "worktree_path",
-            "Worktree 固定路径被非目录对象占用：{}".format(target),
-            "移除路径碰撞后重试",
-        )
+        raise ContractError("BLOCKED", "worktree_path", "Worktree 固定路径被非目录对象占用：{}".format(target), "移除路径碰撞后重试")
 
-    branch = "{}/{}".format(
-        BRANCH_TYPES[args.work_item.split("-", 1)[0]],
-        args.issue.split("-", 2)[2],
-    )
-    return root, repo, target, branch
+    branch = "{}/{}".format(BRANCH_TYPES[args.work_item.split("-", 1)[0]], topic)
+    return root, repo, target, branch, args.target_kind, target_id, args.base_branch, args.base_sha.lower()
 
 
 def validate_repo(repo: Path) -> List[Dict[str, str]]:
@@ -269,6 +295,57 @@ def validate_repo(repo: Path) -> List[Dict[str, str]]:
     return [proof]
 
 
+def validate_base(repo: Path, base_branch: str, base_sha: str, require_exact_head: bool) -> List[Dict[str, str]]:
+    branch_check = run_git(repo, "check-ref-format", "--branch", base_branch)
+    branch_head = run_git(repo, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(base_branch))
+    commit = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(base_sha))
+    proofs = [
+        evidence("命令输出", "git check-ref-format --branch <base>", command_reference(branch_check), "验证 Base Branch 规范格式"),
+        evidence("命令输出", "git rev-parse --verify refs/heads/<base>^{commit}", command_reference(branch_head), "读取 Base Branch Commit"),
+        evidence("命令输出", "git rev-parse --verify <base-sha>^{commit}", command_reference(commit), "验证完整 Base SHA 是 Commit"),
+    ]
+    if branch_check.returncode or branch_check.stdout.strip() != base_branch:
+        raise ContractError("BLOCKED", "base_branch", "Base Branch 不是规范 Branch 名", "提供 git check-ref-format 可接受的 Branch", proofs)
+    if branch_head.returncode or commit.returncode or commit.stdout.strip().lower() != base_sha:
+        raise ContractError("BLOCKED", "base", "无法验证 Base Branch 或完整 Base SHA", "同步并提供现存 Base Branch/Commit", proofs)
+    if require_exact_head and branch_head.stdout.strip().lower() != base_sha:
+        raise ContractError("BLOCKED", "base", "创建前 Base Branch 未精确指向指定 Base SHA", "刷新 Base SHA 后重新创建", proofs)
+    return proofs
+
+
+def binding_ref(repo: Path, branch: str, base_branch: str, target_kind: str, target_id: str) -> str:
+    ref = "refs/dsh/issue-bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+    check = run_git(repo, "check-ref-format", ref)
+    if check.returncode:
+        raise ContractError("BLOCKED", "binding_ref", "Base/Target 绑定无法形成规范 Git Ref", "使用规范 Branch 与 Target ID")
+    return ref
+
+
+def validate_binding(repo: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> List[Dict[str, str]]:
+    ref = binding_ref(repo, branch, base_branch, target_kind, target_id)
+    bound = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(ref))
+    ancestor = run_git(repo, "merge-base", "--is-ancestor", base_sha, head)
+    proofs = [
+        evidence("命令输出", "git rev-parse --verify <binding-ref>^{commit}", command_reference(bound), "读取不可歧义 Base/Target 绑定 Ref"),
+        evidence("命令输出", "git merge-base --is-ancestor <base-sha> <head>", command_reference(ancestor), "验证绑定 Base SHA 是 Issue HEAD 祖先"),
+    ]
+    if bound.returncode or bound.stdout.strip().lower() != base_sha:
+        raise ContractError("BLOCKED", branch, "Branch 的 Base/Target 绑定 Ref 缺失或不匹配", "使用原始精确参数或重新创建独立 Branch", proofs)
+    if ancestor.returncode != 0:
+        raise ContractError("BLOCKED", branch, "绑定的 Base SHA 不是当前 HEAD 祖先", "从精确 Base SHA 重新建立 Issue Branch", proofs)
+    return proofs
+
+
+def create_branch_binding(repo: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
+    ref = binding_ref(repo, branch, base_branch, target_kind, target_id)
+    transaction = "start\nverify refs/heads/{base} {sha}\ncreate refs/heads/{branch} {sha}\ncreate {binding} {sha}\nprepare\ncommit\n".format(base=base_branch, branch=branch, binding=ref, sha=base_sha)
+    proc = run_git(repo, "update-ref", "--stdin", input_text=transaction)
+    proof = evidence("命令输出", "git update-ref --stdin <atomic branch+binding create>", command_reference(proc), "原子创建 Issue Branch 与 Base/Target 绑定 Ref")
+    if proc.returncode:
+        raise ContractError("FAIL", branch, "无法原子创建 Issue Branch 与绑定 Ref", "检查 Ref 冲突后重试", [proof])
+    return [proof]
+
+
 def read_worktree_records(repo: Path) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
     proc = run_git(repo, "worktree", "list", "--porcelain")
     proof = evidence(
@@ -303,7 +380,17 @@ def find_target_record(records: List[Dict[str, str]], target: Path) -> Optional[
         if "worktree" in record and Path(record["worktree"]).resolve() == target.resolve(strict=False):
             return record
     return None
-def inspect_target(repo: Path, target: Path, branch: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
+
+
+def inspect_target(
+    repo: Path,
+    target: Path,
+    branch: str,
+    base_branch: str,
+    base_sha: str,
+    target_kind: str,
+    target_id: str,
+) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
     if not target.is_dir():
         raise ContractError("BLOCKED", str(target), "目标 Worktree 不存在", "先执行 create")
     reject_symlink(target, "worktree_path")
@@ -357,7 +444,7 @@ def inspect_target(repo: Path, target: Path, branch: str) -> Tuple[Dict[str, obj
             "恢复 Branch {} 或在正确参数下重新创建".format(branch),
             association_proofs,
         )
-    if head.returncode or not re.fullmatch(r"[0-9a-fA-F]{40,64}", head.stdout.strip()):
+    if head.returncode or not SHA_RE.fullmatch(head.stdout.strip()):
         raise ContractError(
             "BLOCKED",
             str(target),
@@ -374,11 +461,14 @@ def inspect_target(repo: Path, target: Path, branch: str) -> Tuple[Dict[str, obj
             "修复 Git worktree 元数据后重试",
             association_proofs,
         )
+    binding_proofs = validate_binding(
+        repo, branch, base_branch, base_sha, target_kind, target_id, head.stdout.strip().lower()
+    )
     status = run_git(target, "status", "--porcelain", "--untracked-files=all")
     if status.returncode:
         raise ContractError("FAIL", str(target), "无法读取 Worktree 状态", "修复 Worktree 后重试")
     dirty = bool(status.stdout.strip())
-    proofs = association_proofs + [
+    proofs = association_proofs + binding_proofs + [
         evidence(
             "命令输出",
             "git -C {} rev-parse HEAD".format(target),
@@ -397,95 +487,78 @@ def inspect_target(repo: Path, target: Path, branch: str) -> Tuple[Dict[str, obj
         "worktree": str(target),
         "branch": branch,
         "head": head.stdout.strip(),
+        "base_branch": base_branch,
+        "base_sha": base_sha,
+        "target_kind": target_kind,
+        "target_id": target_id,
         "clean": not dirty,
     }, proofs
 
 
-def create(repo: Path, target: Path, branch: str) -> Dict[str, object]:
+def create(
+    repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
+) -> Dict[str, object]:
     proofs = validate_repo(repo)
+    proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
     if target.exists():
         try:
-            details, target_proofs = inspect_target(repo, target, branch)
+            details, target_proofs = inspect_target(repo, target, branch, base_branch, base_sha, target_kind, target_id)
         except ContractError as exc:
             exc.proofs = proofs + exc.proofs
             raise
-        return result(
-            "PASS",
-            "Issue Worktree 已存在且映射一致",
-            proofs=proofs + target_proofs,
-            next_action="在该 Worktree 中按已批准 Plan 开发并测试",
-            details=details,
-        )
+        return result("PASS", "Issue Worktree 已存在且 Base/Target 绑定一致", proofs=proofs + target_proofs, next_action="在该 Worktree 中按已批准 Plan 开发并测试", details=details)
 
     expected_ref = "refs/heads/{}".format(branch)
     records, registration_proof = read_worktree_records(repo)
     proofs.append(registration_proof)
     for record in records:
         if record.get("branch") == expected_ref:
-            raise ContractError(
-                "BLOCKED",
-                branch,
-                "目标 Branch 已被其他 Worktree 使用：{}".format(record.get("worktree", "unknown")),
-                "检查并安全清理冲突 Worktree 后重试",
-                proofs,
-            )
+            raise ContractError("BLOCKED", branch, "目标 Branch 已被其他 Worktree 使用：{}".format(record.get("worktree", "unknown")), "检查并安全清理冲突 Worktree 后重试", proofs)
 
     branch_check = run_git(repo, "show-ref", "--verify", "--quiet", expected_ref)
     branch_exists = branch_check.returncode == 0
     if branch_check.returncode not in (0, 1):
-        raise ContractError("FAIL", branch, "无法检查目标 Branch", "修复 Git Repo 后重试")
+        raise ContractError("FAIL", branch, "无法检查目标 Branch", "修复 Git Repo 后重试", proofs)
+    if branch_exists:
+        branch_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(expected_ref))
+        if branch_head.returncode or not SHA_RE.fullmatch(branch_head.stdout.strip()):
+            raise ContractError("BLOCKED", branch, "无法验证现有 Issue Branch HEAD", "修复 Branch 后重试", proofs)
+        proofs.extend(validate_binding(repo, branch, base_branch, base_sha, target_kind, target_id, branch_head.stdout.strip().lower()))
+    else:
+        proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=True))
+        proofs.extend(create_branch_binding(repo, branch, base_branch, base_sha, target_kind, target_id))
 
     item_dir = target.parent
     item_dir.mkdir(exist_ok=True)
-    args = ("worktree", "add", str(target), branch) if branch_exists else (
-        "worktree",
-        "add",
-        "-b",
-        branch,
-        str(target),
-        "HEAD",
-    )
-    proc = run_git(repo, *args)
-    proofs.append(
-        evidence(
-            "命令输出",
-            "git -C {} {}".format(repo, " ".join(args)),
-            command_reference(proc),
-            "Git Worktree 创建动作",
-        )
-    )
+    command = ("worktree", "add", str(target), branch)
+    proc = run_git(repo, *command)
+    proofs.append(evidence("命令输出", "git -C {} {}".format(repo, " ".join(command)), command_reference(proc), "从已绑定的精确 Base SHA 创建 Git Worktree"))
     if proc.returncode:
         if not target.exists():
             try:
                 item_dir.rmdir()
             except OSError:
                 pass
-        raise ContractError(
-            "FAIL",
-            str(target),
-            "Git Worktree 创建失败",
-            "根据命令 Evidence 修复冲突后重试",
-            proofs,
-        )
-
-    details, target_proofs = inspect_target(repo, target, branch)
-    changed = [str(target)]
-    if not branch_exists:
-        changed.append(expected_ref)
-    return result(
-        "PASS",
-        "已创建并验证 Issue Worktree",
-        changed_targets=changed,
-        proofs=proofs + target_proofs,
-        next_action="在该 Worktree 中按已批准 Plan 开发并测试",
-        details=details,
-    )
-
-
-def inspect(repo: Path, target: Path, branch: str) -> Dict[str, object]:
-    proofs = validate_repo(repo)
+        created_refs = [] if branch_exists else [expected_ref, binding_ref(repo, branch, base_branch, target_kind, target_id)]
+        raise ContractError("FAIL", str(target), "Git Worktree 创建失败", "保留已创建 Ref；根据 Evidence 修复后重试", proofs, changed_targets=created_refs, details={"branch": branch, "base_sha": base_sha, "binding_ref": created_refs[-1] if created_refs else None})
+    changed = [str(target)] + ([] if branch_exists else [expected_ref, binding_ref(repo, branch, base_branch, target_kind, target_id)])
     try:
-        details, target_proofs = inspect_target(repo, target, branch)
+        details, target_proofs = inspect_target(repo, target, branch, base_branch, base_sha, target_kind, target_id)
+    except ContractError as exc:
+        exc.proofs = proofs + exc.proofs
+        exc.changed_targets = changed
+        exc.details = {"branch": branch, "base_sha": base_sha, "worktree": str(target)}
+        raise
+    return result("PASS", "已从精确 Base SHA 创建并验证 Issue Worktree", changed_targets=changed, proofs=proofs + target_proofs, next_action="在该 Worktree 中按已批准 Plan 开发并测试", details=details)
+
+
+def inspect(
+    repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
+) -> Dict[str, object]:
+    proofs = validate_repo(repo)
+    proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
+    try:
+        details, target_proofs = inspect_target(repo, target, branch, base_branch, base_sha, target_kind, target_id)
     except ContractError as exc:
         exc.proofs = proofs + exc.proofs
         raise
@@ -498,8 +571,11 @@ def inspect(repo: Path, target: Path, branch: str) -> Dict[str, object]:
     )
 
 
-def cleanup(repo: Path, target: Path, branch: str) -> Dict[str, object]:
+def cleanup(
+    repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
+) -> Dict[str, object]:
     proofs = validate_repo(repo)
+    proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
     records, registration_proof = read_worktree_records(repo)
     proofs.append(registration_proof)
     record = find_target_record(records, target)
@@ -524,11 +600,16 @@ def cleanup(repo: Path, target: Path, branch: str) -> Dict[str, object]:
                 "核对并安全清理该 Branch 对应的精确 Worktree 后重试",
                 proofs,
             )
+        branch_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(expected_ref))
+        if branch_head.returncode == 0:
+            proofs.extend(validate_binding(repo, branch, base_branch, base_sha, target_kind, target_id, branch_head.stdout.strip().lower()))
+        elif branch_head.returncode not in (1, 128):
+            raise ContractError("FAIL", branch, "无法确认已清理 Branch 状态", "修复 Git Ref 后重试", proofs)
         proofs.append(evidence("文件", str(target), "absent", "目标已不存在，cleanup 幂等完成"))
-        return result("PASS", "Issue Worktree 已不存在，无需修改", proofs=proofs)
+        return result("PASS", "Issue Worktree 已不存在且现存 Branch 绑定一致", proofs=proofs)
 
     try:
-        details, target_proofs = inspect_target(repo, target, branch)
+        details, target_proofs = inspect_target(repo, target, branch, base_branch, base_sha, target_kind, target_id)
     except ContractError as exc:
         exc.proofs = proofs + exc.proofs
         raise
@@ -609,7 +690,10 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument("--workspace-root", required=True)
     parser.add_argument("--work-item", required=True)
     parser.add_argument("--issue", required=True)
-    parser.add_argument("--service", required=True)
+    parser.add_argument("--target-kind", choices=("workspace", "service"), required=True)
+    parser.add_argument("--service")
+    parser.add_argument("--base-branch", required=True)
+    parser.add_argument("--base-sha", required=True)
     return parser.parse_args(argv)
 
 
@@ -617,9 +701,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     proofs: List[Dict[str, str]] = []
     try:
         args = parse_args(argv if argv is not None else sys.argv[1:])
-        _, repo, target, branch = resolve_inputs(args)
+        _, repo, target, branch, target_kind, target_id, base_branch, base_sha = resolve_inputs(args)
         action = {"create": create, "inspect": inspect, "cleanup": cleanup}[args.action]
-        output = action(repo, target, branch)
+        output = action(repo, target, branch, base_branch, base_sha, target_kind, target_id)
     except ContractError as exc:
         output = fail(exc, proofs)
     except Exception as exc:  # 保持契约输出；未知异常不伪装为成功。

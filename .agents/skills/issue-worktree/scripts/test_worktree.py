@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,7 @@ class WorktreeSkillTest(unittest.TestCase):
         self.git(self.workspace, "add", ".gitignore", "README.md")
         self.git(self.workspace, "commit", "-m", "workspace initial")
         self.git(self.workspace, "branch", "-M", "master")
+        self.workspace_base_sha = self.git(self.workspace, "rev-parse", "HEAD").stdout.strip()
         self.git(self.repo, "init")
         self.git(self.repo, "config", "user.email", "local-test@example.invalid")
         self.git(self.repo, "config", "user.name", "Local Test")
@@ -53,6 +55,7 @@ class WorktreeSkillTest(unittest.TestCase):
         self.git(self.repo, "add", "value.py", "test_value.py")
         self.git(self.repo, "commit", "-m", "initial")
         self.git(self.repo, "branch", "-M", "main")
+        self.repo_base_sha = self.git(self.repo, "rev-parse", "HEAD").stdout.strip()
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -68,28 +71,56 @@ class WorktreeSkillTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return proc
 
+    def base_race_env(self, alternate: str) -> dict:
+        wrapper_dir = self.base / "git-wrapper-base-race"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+matched=0
+for argument in "$@"; do
+  if [ "$argument" = "update-ref" ]; then matched=1; fi
+done
+if [ "$matched" -eq 1 ]; then
+  "$REAL_GIT" -C "$RACE_REPO" update-ref refs/heads/main "$ALT_SHA" "$OLD_SHA"
+fi
+exec "$REAL_GIT" "$@"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "RACE_REPO": str(self.repo), "ALT_SHA": alternate, "OLD_SHA": self.repo_base_sha})
+        return env
+
     def invoke(
         self,
         action: str,
         work_item: str = "REQ-001",
         issue: str = "ISSUE-001-deliver-story",
+        target_kind: str = "service",
         service: str = "tiny-service",
+        base_branch: str = None,
+        base_sha: str = None,
         env: dict = None,
     ) -> dict:
+        if base_branch is None:
+            base_branch = "master" if target_kind == "workspace" else "main"
+        if base_sha is None:
+            base_sha = self.workspace_base_sha if target_kind == "workspace" else self.repo_base_sha
+        command = [
+            sys.executable, str(SCRIPT), action,
+            "--workspace-root", str(self.workspace),
+            "--work-item", work_item,
+            "--issue", issue,
+            "--target-kind", target_kind,
+            "--base-branch", base_branch,
+            "--base-sha", base_sha,
+        ]
+        if service is not None:
+            command.extend(["--service", service])
         proc = subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPT),
-                action,
-                "--workspace-root",
-                str(self.workspace),
-                "--work-item",
-                work_item,
-                "--issue",
-                issue,
-                "--service",
-                service,
-            ],
+            command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -259,12 +290,68 @@ class WorktreeSkillTest(unittest.TestCase):
     def test_date_requirement_workspace_protocol_target(self) -> None:
         work_item = "REQ-20260820-simplify-workflow"
         issue = "ISSUE-20260820-update-git-rules"
-        created = self.invoke("create", work_item=work_item, issue=issue, service="workspace")
+        created = self.invoke("create", work_item=work_item, issue=issue, target_kind="workspace", service=None)
         self.assertEqual(created["status"], "PASS")
         self.assertEqual(created["details"]["repo"], str(self.workspace.resolve()))
         self.assertEqual(created["details"]["branch"], "feature/update-git-rules")
-        self.assertEqual(self.invoke("inspect", work_item=work_item, issue=issue, service="workspace")["status"], "PASS")
-        self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue, service="workspace")["status"], "PASS")
+        self.assertEqual(self.invoke("inspect", work_item=work_item, issue=issue, target_kind="workspace", service=None)["status"], "PASS")
+        self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue, target_kind="workspace", service=None)["status"], "PASS")
+
+    def test_base_binding_survives_base_advancement_and_rejects_mismatch(self) -> None:
+        created = self.invoke("create")
+        self.assertEqual(created["status"], "PASS")
+        (self.repo / "advance.txt").write_text("advance\n", encoding="utf-8")
+        self.git(self.repo, "add", "advance.txt")
+        self.git(self.repo, "commit", "-m", "advance base")
+        advanced = self.git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(self.invoke("inspect")["status"], "PASS")
+        self.assertEqual(self.invoke("inspect", base_sha=advanced)["status"], "BLOCKED")
+        binding = "refs/dsh/issue-bases/feature/deliver-story/service/tiny-service/main"
+        self.git(self.repo, "update-ref", "-d", binding)
+        self.assertEqual(self.invoke("inspect")["status"], "BLOCKED")
+
+    def test_base_branch_race_fails_atomically_without_issue_refs(self) -> None:
+        tree = self.git(self.repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+        alternate = self.git(self.repo, "commit-tree", tree, "-p", self.repo_base_sha, "-m", "race").stdout.strip()
+        issue = "ISSUE-004-base-race"
+        failed = self.invoke("create", issue=issue, env=self.base_race_env(alternate))
+        self.assertEqual(failed["status"], "FAIL")
+        for ref in ("refs/heads/feature/base-race", "refs/dsh/issue-bases/feature/base-race/service/tiny-service/main"):
+            checked = subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", ref], check=False)
+            self.assertEqual(checked.returncode, 1)
+        self.assertEqual(failed["changed_targets"], [])
+
+    def test_target_kind_is_explicit_and_service_named_workspace_is_unambiguous(self) -> None:
+        self.assertEqual(self.invoke("inspect", target_kind="workspace", service="workspace")["status"], "BLOCKED")
+        service_repo = self.workspace / "repos" / "workspace"
+        service_repo.mkdir()
+        self.git(service_repo, "init")
+        self.git(service_repo, "config", "user.email", "local-test@example.invalid")
+        self.git(service_repo, "config", "user.name", "Local Test")
+        (service_repo / "README.md").write_text("service\n", encoding="utf-8")
+        self.git(service_repo, "add", "README.md")
+        self.git(service_repo, "commit", "-m", "initial")
+        self.git(service_repo, "branch", "-M", "main")
+        service_sha = self.git(service_repo, "rev-parse", "HEAD").stdout.strip()
+        created = self.invoke("create", issue="ISSUE-002-service-workspace", service="workspace", base_sha=service_sha)
+        self.assertEqual(created["status"], "PASS")
+        self.assertIn("-service-workspace", created["details"]["worktree"])
+        workspace = self.invoke("create", issue="ISSUE-003-outer-workspace", target_kind="workspace", service=None)
+        self.assertEqual(workspace["status"], "PASS")
+        self.assertNotEqual(created["details"]["repo"], workspace["details"]["repo"])
+
+    def test_invalid_dates_cross_family_and_partial_base_are_blocked(self) -> None:
+        cases = [
+            ("REQ-20260230-bad-date", "ISSUE-20260820-valid-date"),
+            ("REQ-20260820-valid", "ISSUE-20261301-bad-date"),
+            ("REQ-20260820-valid", "ISSUE-001-legacy"),
+            ("REQ-001", "ISSUE-20260820-dated"),
+            ("BUG-001", "ISSUE-20260820-dated"),
+        ]
+        for work_item, issue in cases:
+            with self.subTest(work_item=work_item, issue=issue):
+                self.assertEqual(self.invoke("inspect", work_item=work_item, issue=issue)["status"], "BLOCKED")
+        self.assertEqual(self.invoke("inspect", base_sha=self.repo_base_sha[:12])["status"], "BLOCKED")
 
     def test_missing_git_is_not_configured(self) -> None:
         env = os.environ.copy()
