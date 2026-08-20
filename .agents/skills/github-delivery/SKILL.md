@@ -262,7 +262,7 @@ error: null 或包含 location、cause、fix 的对象
 next_action: 一个不绕过 Gate 的恢复或后续动作
 details:
   provider_status: CONFIGURED | NOT_CONFIGURED | BLOCKED
-  action_result: PASS | FAIL | BLOCKED
+  action_result: PASS | FAIL | BLOCKED | NOT_CONFIGURED
   repository: HOST/OWNER/REPO
   pull_request: number-or-url-or-null
   body_snapshot_sha256: sha256-or-null
