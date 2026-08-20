@@ -33,7 +33,9 @@ ID、Issue 日期/序号和 Target ID 只决定归属与路径，不进入 Branc
 2. 相同输入重复创建必须幂等；Binding Ref 必须同时包含完整 Work Item ID、完整 Issue ID、Branch、Target 和
    Base。不同 Work Item 即使 type/topic/target/base 相同也不得继承 Branch。
 3. 目标路径必须解析在 `worktrees/` 内；包含路径穿越或经符号链接越界时拒绝执行。
-4. 清理默认拒绝 dirty、未登记或关联不一致的 Worktree，禁止 `--force`。正常身份绑定保留 Branch；旧
-   topic-only 绑定的 create/inspect/commit 均阻塞，cleanup 只可移除精确 clean registered Worktree，并把旧
-   Branch/Base 归档到退休 Ref 后释放 Branch 名，随后重新 create 身份绑定。
+4. 清理默认拒绝 dirty、未登记或关联不一致的 Worktree，禁止 `--force`。正常身份绑定保留 Branch，并验证
+   remove 后 HEAD 未前进。旧 topic-only 绑定只能在精确 clean registered Worktree 上归档为完整 Work Item/Issue
+   retired refs；retired/mixed 状态持续阻塞，须由 Human/Coordinator 显式执行 `migrate-retired-binding`，仅在精确
+   身份、Worktree 和归档 HEAD 可证明时原子换成 identity binding 后再 cleanup。路径缺失不能发起 identityless
+   retirement；Branch 永不删除。
 5. 外层 [`.gitignore`](../.gitignore) 忽略运行时 Worktree，只跟踪本说明文件。

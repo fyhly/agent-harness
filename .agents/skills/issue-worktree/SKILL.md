@@ -13,7 +13,7 @@ side_effects: create 创建本地 Branch 和 Worktree；inspect 只读；cleanup
 ## 调用
 
 ```text
-python3 .agents/skills/issue-worktree/scripts/worktree.py <create|inspect|cleanup> \
+python3 .agents/skills/issue-worktree/scripts/worktree.py <create|inspect|cleanup|migrate-retired-binding> \
   --workspace-root <path> \
   --work-item <REQ-NNN|REQ-YYYYMMDD-slug|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
   --issue <ISSUE-NNN-slug|ISSUE-YYYYMMDD-slug> \
@@ -28,10 +28,10 @@ python3 .agents/skills/issue-worktree/scripts/worktree.py <create|inspect|cleanu
 ```yaml
 inputs:
   action:
-    type: enum(create, inspect, cleanup)
+    type: enum(create, inspect, cleanup, migrate-retired-binding)
     required: true
     source: 调用方
-    validation: 必须是三个已实现动作之一
+    validation: 必须是四个已实现动作之一；migration 需要 Human/Coordinator 显式发起
     sensitive: false
   workspace_root:
     type: path
@@ -124,13 +124,14 @@ details: 已解析的 Repo、Worktree、Branch、HEAD 与 clean 状态；不适�
   绝对标识覆盖、路径碰撞和符号链接越界。
 - `create` 与 `cleanup` 幂等；同一 Work Item、同一 Target 的不同 Issue 使用独立 Branch 和路径。
 - `cleanup` 先检查 tracked、staged 与 untracked 变更；dirty 时返回 `BLOCKED`，从不使用 `--force` 或
-  `worktree prune`。Identity-bound cleanup 保留 Branch；旧 topic-only 绑定的 `create`/复用/`inspect` 一律
-  `BLOCKED`，唯一迁移路径是 cleanup 精确 clean registered Worktree：先原子创建并验证
-  `refs/dsh/retired-topic-bindings/**`、删除 legacy binding 形成可重试 prepared 状态，再非强制移除精确 Worktree；
-  cleanup 始终保留 Branch，不执行 Branch 删除。每一步均可重试；路径已缺失时可在无登记/冲突且 refs 精确匹配时
-  完成 retirement。retired refs 与 Branch commits 永久作为归档身份保留；identityless 或 retired topic Branch 永不由
-  `create` 绑定给任何 Work Item，包括原调用对象与同 topic 的其他 Work Item。`create` 仅复用已存在且精确匹配完整
-  Work Item/Issue 的 identity-bound Branch；否则 `BLOCKED`，明确要求选择新 topic，或在有可证明原身份时走人工迁移。
+  `worktree prune`。Identity-bound cleanup 保留 Branch，并在 remove 后要求 Branch HEAD 仍精确等于归档 HEAD；前进或
+  缺失均 `FAIL` 并要求人工 reconciliation。旧 topic-only 绑定只能在请求 ID 推导的精确 clean registered Worktree 上
+  原子转为包含完整 Work Item/Issue 的 `refs/dsh/retired-topic-bindings/**`，随后保持 `BLOCKED`，不得先移除 Worktree。
+  retired marker（含 mixed identity+retired）始终阻塞 create/reuse/cleanup。Human/Coordinator 必须显式执行
+  `migrate-retired-binding`：该动作验证精确 path/branch/base/HEAD 与 clean registration；常规状态必须无 legacy/identity/歧义，
+  仅为兼容旧重试状态接受 exact identity 加完整旧式 retired pair，且归档 HEAD 必须是当前 HEAD 祖先。随后以单一
+  `update-ref` 事务删除对应 retired markers 并建立或保留 identity binding；否则 `BLOCKED`。路径已缺失时 identityless
+  legacy 不得发起或认领成功；missing-target retry 只接受先前已证明的精确 identity binding。Branch 永不删除。
 - 同一精确目标的写动作必须由调用方串行化；不同 Issue 可独立执行。`update-ref`、`worktree add/remove` 非零或
   超时时回读 Branch、active legacy binding、retired refs、worktree registration 与目标路径，在
   `changed_targets` 中逐项报告已观察副作用；命令非零即使副作用成功也返回 `FAIL`，由同参数 retry 收敛，不静默成功。

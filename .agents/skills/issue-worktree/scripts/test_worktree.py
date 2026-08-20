@@ -126,6 +126,27 @@ exit "$status"
         env["GIT_POST_SUCCESS_SLEEP"] = "31"
         return env
 
+    def branch_advance_after_remove_env(self, branch: str, new_sha: str) -> dict:
+        wrapper_dir = self.base / "git-wrapper-branch-advance"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+"$REAL_GIT" "$@"
+status=$?
+case "$*" in
+  *\ worktree\ remove\ *)
+    if [ "$status" -eq 0 ]; then "$REAL_GIT" -C "$RACE_REPO" update-ref "refs/heads/$RACE_BRANCH" "$NEW_SHA"; fi ;;
+esac
+exit "$status"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "RACE_REPO": str(self.repo), "RACE_BRANCH": branch, "NEW_SHA": new_sha})
+        return env
+
     def invoke(
         self,
         action: str,
@@ -309,7 +330,7 @@ exit "$status"
         self.assertEqual(second["status"], "BLOCKED")
         self.assertIn("identity", second["error"]["cause"])
 
-    def test_legacy_topic_binding_blocks_until_clean_cleanup_retires_it(self) -> None:
+    def test_legacy_topic_requires_explicit_identity_migration(self) -> None:
         work_item = "REQ-020"
         issue = "ISSUE-020-legacy-topic"
         branch = "feature/legacy-topic"
@@ -322,50 +343,95 @@ exit "$status"
         self.git(target, "add", "legacy-commit.txt")
         self.git(target, "commit", "-m", "legacy topic commit")
         retired_head = self.git(target, "rev-parse", "HEAD").stdout.strip()
-        self.assertEqual(self.invoke("inspect", work_item=work_item, issue=issue)["status"], "BLOCKED")
+        prepared = self.invoke("cleanup", work_item=work_item, issue=issue)
+        self.assertEqual(prepared["status"], "BLOCKED")
+        self.assertIn("migrate-retired-binding", prepared["next_action"])
+        retired_ref = "refs/dsh/retired-topic-bindings/heads/{}/{}/{}/service/tiny-service/main".format(work_item, issue, branch)
+        self.assertEqual(self.git(self.repo, "rev-parse", retired_ref).stdout.strip(), retired_head)
         self.assertEqual(self.invoke("create", work_item=work_item, issue=issue)["status"], "BLOCKED")
+        wrong = self.invoke("cleanup", work_item="REQ-021", issue="ISSUE-021-legacy-topic")
+        self.assertEqual(wrong["status"], "BLOCKED")
+        migrated = self.invoke("migrate-retired-binding", work_item=work_item, issue=issue)
+        self.assertEqual(migrated["status"], "PASS", migrated)
+        identity = "refs/dsh/issue-bases/{}/{}/{}/service/tiny-service/main".format(work_item, issue, branch)
+        self.assertEqual(self.git(self.repo, "rev-parse", identity).stdout.strip(), self.repo_base_sha)
+        self.assertNotEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", retired_ref], check=False).returncode, 0)
         cleaned = self.invoke("cleanup", work_item=work_item, issue=issue)
-        self.assertEqual(cleaned["status"], "PASS")
-        self.assertEqual(cleaned["details"]["binding_mode"], "LEGACY_TOPIC_ONLY")
-        self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)], check=False).returncode, 0)
-        self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "PASS")
-        for next_item, next_issue in ((work_item, issue), ("REQ-021", "ISSUE-021-legacy-topic")):
-            blocked = self.invoke("create", work_item=next_item, issue=next_issue)
-            self.assertEqual(blocked["status"], "BLOCKED")
-            self.assertIn("永不可", blocked["error"]["cause"])
+        self.assertEqual(cleaned["status"], "PASS", cleaned)
+        self.assertEqual(cleaned["details"]["observed_branch_head"], retired_head)
         self.assertEqual(self.git(self.repo, "rev-parse", "refs/heads/{}".format(branch)).stdout.strip(), retired_head)
-        self.assertEqual(self.git(self.repo, "rev-parse", "refs/dsh/retired-topic-bindings/heads/{}/service/tiny-service/main".format(branch)).stdout.strip(), retired_head)
-        self.assertFalse((self.workspace / "worktrees" / "REQ-021" / "ISSUE-021-legacy-topic-tiny-service").exists())
 
-    def test_legacy_retirement_failures_reconcile_and_retry_to_completion(self) -> None:
-        cases = (("update-ref", False), ("update-ref", True), ("worktree-remove", False), ("worktree-remove", True))
-        for number, (failure_point, timeout) in enumerate(cases, start=130):
-            work_item = "REQ-{}".format(number)
-            issue = "ISSUE-{}-retire-{}-{}".format(number, failure_point, "timeout" if timeout else "nonzero")
-            branch = "feature/{}".format(issue.split("-", 2)[2])
-            target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
-            target.parent.mkdir()
-            self.git(self.repo, "worktree", "add", "-b", branch, str(target), self.repo_base_sha)
-            legacy = "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch)
-            self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
-            env = self.post_success_timeout_env(failure_point) if timeout else self.post_success_failure_env(failure_point)
-            with self.subTest(failure_point=failure_point, timeout=timeout):
-                failed = self.invoke("cleanup", work_item=work_item, issue=issue, env=env)
-                self.assertEqual(failed["status"], "FAIL")
-                self.assertTrue(any("retired-topic-bindings" in item for item in failed["changed_targets"]))
-                if failure_point == "update-ref":
-                    self.assertTrue(target.exists())
-                    self.assertTrue(failed["details"]["worktree_registered"])
-                else:
-                    self.assertFalse(target.exists())
-                    self.assertFalse(failed["details"]["worktree_registered"])
-                    self.assertTrue(any(item.startswith("deleted:worktree-registration:") for item in failed["changed_targets"]))
-                retried = self.invoke("cleanup", work_item=work_item, issue=issue)
-                self.assertEqual(retried["status"], "PASS", retried)
-                self.assertFalse(target.exists())
-                self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)], check=False).returncode, 0)
+    def test_mixed_identity_and_retired_markers_block_create_and_migration(self) -> None:
+        created = self.invoke("create", work_item="REQ-022", issue="ISSUE-022-mixed-retired")
+        self.assertEqual(created["status"], "PASS")
+        branch = created["details"]["branch"]
+        head = created["details"]["head"]
+        retired_head = "refs/dsh/retired-topic-bindings/heads/REQ-022/ISSUE-022-mixed-retired/{}/service/tiny-service/main".format(branch)
+        retired_base = "refs/dsh/retired-topic-bindings/bases/REQ-022/ISSUE-022-mixed-retired/{}/service/tiny-service/main".format(branch)
+        self.git(self.repo, "update-ref", retired_head, head)
+        self.git(self.repo, "update-ref", retired_base, self.repo_base_sha)
+        self.assertEqual(self.invoke("create", work_item="REQ-022", issue="ISSUE-022-mixed-retired")["status"], "BLOCKED")
+        wrong = self.invoke("create", work_item="REQ-025", issue="ISSUE-025-mixed-retired")
+        self.assertEqual(wrong["status"], "BLOCKED")
+        self.assertIn("retired marker", wrong["summary"])
+        migrated = self.invoke("migrate-retired-binding", work_item="REQ-022", issue="ISSUE-022-mixed-retired")
+        self.assertEqual(migrated["status"], "BLOCKED")
+        self.assertIn("唯一完整", migrated["summary"])
 
-    def test_missing_target_cleanup_finishes_safe_legacy_retirement_without_branch_deletion(self) -> None:
+    def test_historical_mixed_retry_requires_archived_head_ancestry(self) -> None:
+        for number, archived_is_ancestor in ((26, True), (27, False)):
+            work_item = "REQ-{:03d}".format(number)
+            issue = "ISSUE-{:03d}-mixed-retry-{}".format(number, number)
+            created = self.invoke("create", work_item=work_item, issue=issue)
+            self.assertEqual(created["status"], "PASS")
+            branch = created["details"]["branch"]
+            head = created["details"]["head"]
+            archived = head
+            if not archived_is_ancestor:
+                tree = self.git(self.repo, "rev-parse", "{}^{{tree}}".format(head)).stdout.strip()
+                archived = self.git(self.repo, "commit-tree", tree, "-m", "unrelated archive").stdout.strip()
+            retired_head, retired_base = (
+                "refs/dsh/retired-topic-bindings/{}/{}/service/tiny-service/main".format(kind, branch)
+                for kind in ("heads", "bases")
+            )
+            self.git(self.repo, "update-ref", retired_head, archived)
+            self.git(self.repo, "update-ref", retired_base, self.repo_base_sha)
+            migrated = self.invoke("migrate-retired-binding", work_item=work_item, issue=issue)
+            self.assertEqual(migrated["status"], "PASS" if archived_is_ancestor else "BLOCKED", migrated)
+
+    def test_migration_requires_clean_registered_exact_worktree(self) -> None:
+        work_item = "REQ-023"
+        issue = "ISSUE-023-dirty-migration"
+        branch = "feature/dirty-migration"
+        target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
+        target.parent.mkdir()
+        self.git(self.repo, "worktree", "add", "-b", branch, str(target), self.repo_base_sha)
+        legacy = "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch)
+        self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
+        self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "BLOCKED")
+        (target / "dirty.txt").write_text("dirty\n", encoding="utf-8")
+        self.assertEqual(self.invoke("migrate-retired-binding", work_item=work_item, issue=issue)["status"], "BLOCKED")
+        (target / "dirty.txt").unlink()
+        self.assertEqual(self.invoke("migrate-retired-binding", work_item=work_item, issue=issue)["status"], "PASS")
+
+    def test_retirement_nonzero_reconciles_only_through_explicit_migration(self) -> None:
+        work_item = "REQ-130"
+        issue = "ISSUE-130-retire-update-ref"
+        branch = "feature/retire-update-ref"
+        target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
+        target.parent.mkdir()
+        self.git(self.repo, "worktree", "add", "-b", branch, str(target), self.repo_base_sha)
+        legacy = "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch)
+        self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
+        failed = self.invoke("cleanup", work_item=work_item, issue=issue, env=self.post_success_failure_env("update-ref"))
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertTrue(target.exists())
+        self.assertTrue(any("retired-topic-bindings" in item for item in failed["changed_targets"]))
+        self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "BLOCKED")
+        self.assertEqual(self.invoke("migrate-retired-binding", work_item=work_item, issue=issue)["status"], "PASS")
+        self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "PASS")
+
+    def test_missing_target_identityless_legacy_cannot_start_retirement(self) -> None:
         work_item = "REQ-140"
         issue = "ISSUE-140-missing-target-retirement"
         branch = "feature/missing-target-retirement"
@@ -375,12 +441,24 @@ exit "$status"
         legacy = "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch)
         self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
         self.git(self.repo, "worktree", "remove", str(target))
-        cleaned = self.invoke("cleanup", work_item=work_item, issue=issue)
-        self.assertEqual(cleaned["status"], "PASS", cleaned)
+        blocked = self.invoke("cleanup", work_item=work_item, issue=issue)
+        self.assertEqual(blocked["status"], "BLOCKED", blocked)
         self.assertFalse(target.exists())
-        self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)], check=False).returncode, 0)
-        self.assertNotEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", legacy], check=False).returncode, 0)
-        self.assertTrue(any("retired-topic-bindings" in item for item in cleaned["changed_targets"]))
+        self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", legacy], check=False).returncode, 0)
+        self.assertFalse(any("retired-topic-bindings" in item for item in blocked["changed_targets"]))
+
+    def test_cleanup_fails_if_branch_advances_after_remove(self) -> None:
+        work_item = "REQ-024"
+        issue = "ISSUE-024-branch-advance"
+        created = self.invoke("create", work_item=work_item, issue=issue)
+        self.assertEqual(created["status"], "PASS")
+        head = created["details"]["head"]
+        tree = self.git(self.repo, "rev-parse", "{}^{{tree}}".format(head)).stdout.strip()
+        advanced = self.git(self.repo, "commit-tree", tree, "-p", head, "-m", "advance after remove").stdout.strip()
+        failed = self.invoke("cleanup", work_item=work_item, issue=issue, env=self.branch_advance_after_remove_env(created["details"]["branch"], advanced))
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertIn("Branch HEAD", failed["summary"])
+        self.assertEqual(failed["details"]["observed_branch_head"], advanced)
 
     def test_all_branch_mappings_and_unbounded_sequence(self) -> None:
         mappings = {

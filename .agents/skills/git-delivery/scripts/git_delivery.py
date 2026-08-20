@@ -1089,32 +1089,49 @@ def review_attempt(value: Optional[str], proofs: List[Dict[str, str]], details: 
 
 
 def authorization_path(details: Dict[str, object], attempt: int, reviewed_sha: str) -> Path:
+    return Path(str(details["git_common_dir"])) / "dsh" / "review-authorizations" / str(details["work_item"]) / str(details["issue"]) / "attempt-{}-{}.json".format(attempt, reviewed_sha)
+
+
+def verify_owned_directory(descriptor: int) -> None:
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) & 0o022:
+        raise DeliveryError("BLOCKED", "review_authorization", "local gate ledger 目录必须由当前用户拥有且不可被 group/world 写入", "修复 Git common-dir/dsh 的 owner/权限后重试")
+
+
+def open_authorization_parent(details: Dict[str, object], attempt: int, reviewed_sha: str, create: bool) -> Tuple[int, str, Path]:
     common_dir = Path(str(details["git_common_dir"]))
-    return common_dir / "dsh" / "review-authorizations" / str(details["work_item"]) / str(details["issue"]) / "attempt-{}-{}.json".format(attempt, reviewed_sha)
-
-
-def ensure_authorization_parent(path: Path, common_dir: Path, create: bool) -> None:
-    if common_dir.is_symlink() or not common_dir.is_dir() or common_dir.resolve() != common_dir:
-        raise DeliveryError("BLOCKED", "review_authorization", "已验证 Git common-dir 不再是 canonical 真实目录", "修复 Git common-dir 后重试")
-    relative = path.relative_to(common_dir)
-    current = common_dir
-    for part in relative.parts[:-1]:
-        current = current / part
-        try:
-            metadata = os.lstat(current)
-        except FileNotFoundError:
-            if not create:
-                return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        current = os.open(str(common_dir), flags)
+        verify_owned_directory(current)
+        for part in ("dsh", "review-authorizations", str(details["work_item"]), str(details["issue"])):
             try:
-                os.mkdir(current, 0o700)
-            except FileExistsError:
-                metadata = os.lstat(current)
-            else:
-                metadata = os.lstat(current)
-        except OSError as exc:
-            raise DeliveryError("BLOCKED", "review_authorization", "无法检查 local gate ledger 路径", "修复 Git common-dir/dsh 权限后重试") from exc
-        if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISDIR(metadata.st_mode):
-            raise DeliveryError("BLOCKED", "review_authorization", "local gate ledger 路径包含 symlink 或非目录组件", "移除 Git common-dir/dsh 下的路径碰撞后重试")
+                child = os.open(part, flags, dir_fd=current)
+            except FileNotFoundError:
+                if not create:
+                    raise DeliveryError("BLOCKED", "review_authorization", "当前 Work Item/Issue/attempt/SHA 的 local gate authorization 不存在", "Independent Review APPROVED 后先执行 authorize-review")
+                try:
+                    os.mkdir(part, 0o700, dir_fd=current)
+                except FileExistsError:
+                    pass
+                child = os.open(part, flags, dir_fd=current)
+            try:
+                verify_owned_directory(child)
+            except Exception:
+                os.close(child)
+                raise
+            os.close(current)
+            current = child
+    except DeliveryError:
+        if "current" in locals():
+            os.close(current)
+        raise
+    except OSError as exc:
+        if "current" in locals():
+            os.close(current)
+        raise DeliveryError("BLOCKED", "review_authorization", "无法通过 anchored directory FD 打开 local gate ledger；路径可能是 symlink 或非目录", "修复 Git common-dir/dsh 的路径、owner 与权限后重试") from exc
+    filename = "attempt-{}-{}.json".format(attempt, reviewed_sha)
+    return current, filename, authorization_path(details, attempt, reviewed_sha)
 
 
 def authorization_payload(details: Dict[str, object], reviewer: str, attempt: int, reviewed_sha: str, evidence_items: List[str]) -> Dict[str, object]:
@@ -1131,28 +1148,54 @@ def authorization_payload(details: Dict[str, object], reviewer: str, attempt: in
     }
 
 
-def read_authorization(path: Path, common_dir: Path) -> Dict[str, object]:
-    ensure_authorization_parent(path, common_dir, create=False)
+def read_authorization_at(parent_fd: int, filename: str) -> Dict[str, object]:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        metadata = os.lstat(path)
+        descriptor = os.open(filename, flags, dir_fd=parent_fd)
     except FileNotFoundError as exc:
         raise DeliveryError("BLOCKED", "review_authorization", "当前 Work Item/Issue/attempt/SHA 的 local gate authorization 不存在", "Independent Review APPROVED 后先执行 authorize-review") from exc
     except OSError as exc:
-        raise DeliveryError("BLOCKED", "review_authorization", "无法检查 local gate authorization", "修复 Git common-dir/dsh 权限后重试") from exc
-    if stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
-        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 必须是 canonical 普通文件且不得为 symlink", "移除路径碰撞并重新记录授权")
-    if stat.S_IMODE(metadata.st_mode) != 0o600:
-        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 权限必须精确为 0600", "将该授权文件恢复为 0600 后重试")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        raise DeliveryError("BLOCKED", "review_authorization", "无法通过 anchored directory FD 打开 local gate authorization", "修复 Git common-dir/dsh 权限后重试") from exc
     try:
-        descriptor = os.open(str(path), flags)
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o600:
+            raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 必须是当前用户拥有的 0600 普通文件", "修复或人工移开冲突文件后重新记录")
         with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
+            descriptor = -1
             payload = json.load(handle)
+    except DeliveryError:
+        raise
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 不是可读 JSON", "修复或人工移开冲突文件后重新记录") from exc
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
     if not isinstance(payload, dict):
         raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 必须是结构化 JSON object", "修复或人工移开冲突文件后重新记录")
     return payload
+
+
+def authorization_is_valid(payload: Dict[str, object], details: Dict[str, object], attempt: int, reviewed_sha: str) -> bool:
+    expected = {
+        "schema_version": 1,
+        "owner": "git-delivery",
+        "work_item": str(details["work_item"]),
+        "issue": str(details["issue"]),
+        "verdict": "APPROVED",
+        "reviewed_sha": reviewed_sha,
+        "attempt": attempt,
+    }
+    reviewer = payload.get("reviewer")
+    evidence_items = payload.get("evidence")
+    return (
+        set(payload) == set(expected) | {"reviewer", "evidence"}
+        and all(payload.get(key) == value for key, value in expected.items())
+        and isinstance(reviewer, str)
+        and REVIEWER_RE.fullmatch(reviewer) is not None
+        and isinstance(evidence_items, list)
+        and bool(evidence_items)
+        and all(isinstance(item, str) and bool(item.strip()) for item in evidence_items)
+    )
 
 
 def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, str]], reviewer: Optional[str], reviewed_sha: Optional[str], attempt_value: Optional[str], evidence_items: Optional[List[str]]) -> Dict[str, object]:
@@ -1168,48 +1211,43 @@ def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, s
         raise DeliveryError("BLOCKED", "review_evidence", "Review evidence 必须至少包含一条非空引用", "通过 --review-evidence 记录非空 Review Evidence", proofs, details=details)
     normalized_evidence = [item.strip() for item in evidence_items]
     expected = authorization_payload(details, reviewer, attempt, reviewed_sha, normalized_evidence)
-    common_dir = Path(str(details["git_common_dir"]))
-    path = authorization_path(details, attempt, reviewed_sha)
-    ensure_authorization_parent(path, common_dir, create=True)
+    parent_fd, filename, path = open_authorization_parent(details, attempt, reviewed_sha, create=True)
     serialized = (json.dumps(expected, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-    descriptor, temporary_name = tempfile.mkstemp(prefix=".authorization-", dir=str(path.parent))
-    temporary_path = Path(temporary_name)
+    descriptor = -1
     created = False
     try:
-        os.fchmod(descriptor, 0o600)
-        handle = os.fdopen(descriptor, "wb")
-        descriptor = -1
-        with handle:
-            handle.write(serialized)
-            handle.flush()
-            os.fsync(handle.fileno())
         try:
-            os.link(str(temporary_path), str(path), follow_symlinks=False)
+            descriptor = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent_fd)
             created = True
         except FileExistsError:
-            existing = read_authorization(path, common_dir)
+            existing = read_authorization_at(parent_fd, filename)
             if existing != expected:
                 raise DeliveryError("BLOCKED", "review_authorization", "同一身份/attempt/SHA 的 immutable authorization 已存在且内容冲突", "保留现有 ledger；选择正确 attempt 或人工核对冲突", proofs, details=details)
             details["review_authorization"] = existing
             details["review_authorization_path"] = str(path)
             return result("PASS", "相同 Independent Review authorization 已存在，幂等确认", proofs=proofs, details=details)
+        offset = 0
+        while offset < len(serialized):
+            written = os.write(descriptor, serialized[offset:])
+            if written <= 0:
+                raise OSError("local gate authorization write made no progress")
+            offset += written
+        os.fsync(descriptor)
+        os.close(descriptor)
+        descriptor = -1
+        os.fsync(parent_fd)
+        payload = read_authorization_at(parent_fd, filename)
     except DeliveryError:
         raise
     except OSError as exc:
-        raise DeliveryError("FAIL", "review_authorization", "无法原子创建 local gate authorization", "检查 Git common-dir/dsh 权限并核对是否产生文件", proofs, details=details) from exc
+        raise DeliveryError("FAIL", "review_authorization", "无法直接创建并持久化 immutable local gate authorization", "保留任何 create-if-absent 文件并人工核对", proofs, changed_targets=[str(path)] if created else [], details=details) from exc
     finally:
         if descriptor >= 0:
             os.close(descriptor)
-        try:
-            temporary_path.unlink()
-        except FileNotFoundError:
-            pass
-    if not created:
-        raise DeliveryError("FAIL", "review_authorization", "local gate authorization 未创建且无可验证既有记录", "核对 Git common-dir/dsh 后重试", proofs, details=details)
-    payload = read_authorization(path, common_dir)
+        os.close(parent_fd)
     if payload != expected:
         raise DeliveryError("FAIL", "review_authorization", "local gate authorization 后置回读不一致", "保留 immutable 文件并人工核对", proofs, changed_targets=[str(path)], details=details)
-    proofs.append(evidence("本地 Gate", str(path), "reviewed_sha={}; attempt={}; mode=0600".format(reviewed_sha, attempt), "Git Delivery 原子记录 Independent Review APPROVED authorization"))
+    proofs.append(evidence("本地 Gate", str(path), "reviewed_sha={}; attempt={}; mode=0600".format(reviewed_sha, attempt), "Git Delivery 通过 anchored FD 直接记录 Independent Review APPROVED authorization"))
     details["review_authorization"] = payload
     details["review_authorization_path"] = str(path)
     return result("PASS", "已记录 immutable local Independent Review authorization", changed_targets=[str(path)], proofs=proofs, next_action="执行 push；Work Item Issue Markdown 仅作非权威投影", details=details)
@@ -1218,32 +1256,33 @@ def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, s
 def validate_review_authorization(details: Dict[str, object], attempt_value: Optional[str], proofs: List[Dict[str, str]]) -> None:
     attempt = review_attempt(attempt_value, proofs, details)
     local_sha = str(details["local_sha"]).lower()
-    common_dir = Path(str(details["git_common_dir"]))
-    path = authorization_path(details, attempt, local_sha)
-    payload = read_authorization(path, common_dir)
-    expected = {
-        "schema_version": 1,
-        "owner": "git-delivery",
-        "work_item": str(details["work_item"]),
-        "issue": str(details["issue"]),
-        "verdict": "APPROVED",
-        "reviewed_sha": local_sha,
-        "attempt": attempt,
-    }
-    reviewer = payload.get("reviewer")
-    evidence_items = payload.get("evidence")
-    if any(payload.get(key) != value for key, value in expected.items()) or not isinstance(reviewer, str) or not REVIEWER_RE.fullmatch(reviewer) or not isinstance(evidence_items, list) or not evidence_items or any(not isinstance(item, str) or not item.strip() for item in evidence_items):
-        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 的精确字段、Reviewer 或 Evidence 不匹配", "为当前 HEAD 与 attempt 记录有效 APPROVED authorization", proofs, details=details)
-    if set(payload) != set(expected) | {"reviewer", "evidence"}:
-        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 包含缺失或额外字段", "使用 authorize-review 生成精确结构", proofs, details=details)
+    parent_fd, filename, path = open_authorization_parent(details, attempt, local_sha, create=False)
     attempt_pattern = re.compile(r"^attempt-([1-9][0-9]*)-" + re.escape(local_sha) + r"\.json$")
     try:
-        recorded_attempts = [int(match.group(1)) for entry in os.scandir(path.parent) if (match := attempt_pattern.fullmatch(entry.name))]
+        payload = read_authorization_at(parent_fd, filename)
+        if not authorization_is_valid(payload, details, attempt, local_sha):
+            raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 的精确字段、Reviewer 或 Evidence 不匹配", "为当前 HEAD 与 attempt 记录有效 APPROVED authorization", proofs, details=details)
+        recorded_attempts = []
+        for entry in os.listdir(parent_fd):
+            match = attempt_pattern.fullmatch(entry)
+            if not match:
+                continue
+            candidate_attempt = int(match.group(1))
+            try:
+                candidate = read_authorization_at(parent_fd, entry)
+            except DeliveryError:
+                continue
+            if authorization_is_valid(candidate, details, candidate_attempt, local_sha):
+                recorded_attempts.append(candidate_attempt)
+    except DeliveryError:
+        raise
     except OSError as exc:
-        raise DeliveryError("BLOCKED", "review_authorization", "无法检查当前 SHA 是否存在更新 attempt", "修复 local gate ledger 权限后重试", proofs, details=details) from exc
+        raise DeliveryError("BLOCKED", "review_authorization", "无法 anchored 枚举当前 SHA 的 Review attempts", "修复 local gate ledger 权限后重试", proofs, details=details) from exc
+    finally:
+        os.close(parent_fd)
     if recorded_attempts and attempt != max(recorded_attempts):
         raise DeliveryError("BLOCKED", "review_authorization", "当前 SHA 已有更新 Review attempt，旧 authorization 已失效", "使用最新 attempt 的 APPROVED authorization", proofs, details=details)
-    proofs.append(evidence("本地 Gate", str(path), "reviewed_sha={}; attempt={}; mode=0600".format(local_sha, attempt), "Push 前消费 Git common-dir 下当前 SHA 的 Review authorization"))
+    proofs.append(evidence("本地 Gate", str(path), "reviewed_sha={}; attempt={}; mode=0600".format(local_sha, attempt), "Push 前通过 anchored FD 消费当前 SHA 的 Review authorization"))
     details["review_authorization"] = payload
     details["review_authorization_path"] = str(path)
 

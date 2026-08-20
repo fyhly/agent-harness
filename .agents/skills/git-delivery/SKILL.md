@@ -133,11 +133,15 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
   common-dir 为 owner root，只从已校验的完整 Work Item ID、完整 Issue ID、正整数 attempt 与当前精确 SHA 推导
   `<common-dir>/dsh/review-authorizations/<work-item>/<issue>/attempt-<attempt>-<sha>.json`；不接受任何 caller-supplied
   path。记录包含固定 schema/owner、非空安全 Reviewer identity、`APPROVED`、精确身份、SHA、attempt 与至少一条
-  非空 Evidence，使用 0600 create-if-absent 文件原子创建。相同内容重复记录幂等 `PASS`；同路径不同内容
-  `BLOCKED` 且不覆盖。所有 ledger 路径组件必须是 common-dir 下 canonical 非 symlink 目录。
+  非空 Evidence。实现以 `O_DIRECTORY|O_NOFOLLOW` 打开已验证 Git common-dir，所有派生组件仅通过 anchored
+  `dir_fd` no-follow 遍历/创建并 `fstat` 验证 effective uid owner 且拒绝 group/world writable；receipt 直接用
+  `O_CREAT|O_EXCL|O_NOFOLLOW` mode 0600 创建、write/fsync 并 anchored 回读，不使用 pathname check-then-use、
+  `mkstemp/link/open` 组合。相同内容重复记录幂等 `PASS`；同路径不同内容 `BLOCKED` 且不覆盖。
 - `push`：在该动作触达任何 Remote 读取或写入前，仅从当前 HEAD 与 `--review-attempt` 推导上述 local gate
-  ledger entry，验证 0600 普通文件及全部精确字段，并要求该 attempt 是 ledger 中当前 SHA 已记录的最大 attempt。
-  缺失、字段不匹配、权限错误、symlink、旧 SHA/attempt 均 `BLOCKED`，且不进行 Remote access。校验是本地流程契约，不提供密码学保证。随后要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的
+  ledger entry，并经 anchored FD 验证 owner、0600 普通文件及全部精确字段。最大 attempt 只统计同目录中能以
+  no-follow 打开、owner/mode 正确且精确匹配当前 Work Item/Issue/SHA 结构的 entry；更高编号的 malformed 文件、
+  目录或 symlink 被忽略且不使有效 receipt 失效。缺失、字段不匹配、权限错误、symlink、旧 SHA/attempt 均
+  `BLOCKED`，且不进行 Remote access。校验是本地流程契约，不提供密码学保证。随后要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的
   Remote，以及无法确认或等于目标 Branch 的远端默认分支；preflight 只接受 local/file、scp-like/ssh、http、https transport，并按精确
   Issue Worktree 的原生 `git -C` 语义解析 local、relative 与 file URL，经 realpath 冻结 canonical Target。
   所有 literal Target transport 命令使用与源 Repo 相同、经 `rev-parse --show-object-format` 验证的 sha1/sha256

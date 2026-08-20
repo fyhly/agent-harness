@@ -445,6 +445,47 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(mismatch["status"], "BLOCKED")
         self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in mismatch["evidence"]))
 
+    def test_malformed_higher_attempt_does_not_invalidate_latest_valid_receipt(self) -> None:
+        committed = self.commit_delivery_change()
+        recorded = self.invoke("authorize-review")
+        valid = Path(recorded["details"]["review_authorization_path"])
+        malformed = valid.parent / "attempt-99-{}.json".format(committed["details"]["commit_sha"])
+        malformed.write_text('{"attempt":99,"issue":"wrong"}\n', encoding="utf-8")
+        malformed.chmod(0o600)
+        pushed = self.invoke("push", review_authorized=False, review_attempt="1")
+        self.assertEqual(pushed["status"], "PASS", pushed)
+
+    def test_ledger_rejects_unsafe_parent_permissions(self) -> None:
+        self.commit_delivery_change()
+        recorded = self.invoke("authorize-review")
+        parent = Path(recorded["details"]["review_authorization_path"]).parent
+        parent.chmod(0o770)
+        blocked = self.invoke("push", review_authorized=False)
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertIn("group/world", blocked["summary"])
+
+    def test_authorization_write_stays_on_open_directory_after_parent_rename(self) -> None:
+        committed = self.commit_delivery_change()
+        details = committed["details"]
+        sha = committed["details"]["commit_sha"]
+        original = delivery.open_authorization_parent
+        moved = self.base / "renamed-ledger-parent"
+
+        def rename_after_open(call_details, attempt, reviewed_sha, create):
+            descriptor, filename, path = original(call_details, attempt, reviewed_sha, create)
+            path.parent.rename(moved)
+            path.parent.mkdir(mode=0o700)
+            return descriptor, filename, path
+
+        delivery.open_authorization_parent = rename_after_open
+        try:
+            result = delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
+        finally:
+            delivery.open_authorization_parent = original
+        self.assertEqual(result["status"], "PASS")
+        self.assertTrue((moved / "attempt-1-{}.json".format(sha)).is_file())
+        self.assertFalse(Path(result["details"]["review_authorization_path"]).exists())
+
     def test_authorization_rejects_vacuous_fields_and_symlink_ledger_components(self) -> None:
         self.commit_delivery_change()
         for reviewer, evidence_items in ((" ", ["review"]), ("reviewer", []), ("reviewer", [" "])):
