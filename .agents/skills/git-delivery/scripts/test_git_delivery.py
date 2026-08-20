@@ -295,7 +295,8 @@ exec "$REAL_GIT" "$@"
             command.extend(("--message", message))
         if action == "push" and review_authorized:
             reviewed_sha = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
-            receipt = self.workspace / "work" / work_item / "review-receipt.json"
+            item_type = {"REQ": "requirements", "BUG": "bugs", "INC": "incidents", "DEBT": "tech-debt", "MAINT": "maintenance"}[work_item.split("-", 1)[0]]
+            receipt = self.workspace / "work" / item_type / work_item / "reviews" / issue / "attempt-1-{}.json".format(reviewed_sha)
             receipt.parent.mkdir(parents=True, exist_ok=True)
             receipt.write_text(json.dumps({"evidence_owner": "work-item", "work_item": work_item, "issue": issue, "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": reviewed_sha, "attempt": 1, "evidence": ["review-report.md"]}), encoding="utf-8")
             command.extend(("--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", reviewed_sha, "--review-attempt", "1", "--review-receipt", str(receipt)))
@@ -365,13 +366,40 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(blocked["error"]["location"], "review_authorization")
         self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in blocked["evidence"]))
 
-        wrong = self.workspace / "work" / "REQ-001" / "wrong-review.json"
+        wrong = self.workspace / "work" / "requirements" / "REQ-999" / "reviews" / "ISSUE-001-deliver-story" / "attempt-1-{}.json".format(sha)
         wrong.parent.mkdir(parents=True, exist_ok=True)
-        wrong.write_text(json.dumps({"evidence_owner": "work-item", "work_item": "REQ-001", "issue": "ISSUE-001-deliver-story", "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": self.repo_base_sha, "attempt": 1, "evidence": ["review"]}), encoding="utf-8")
+        wrong.write_text(json.dumps({"evidence_owner": "work-item", "work_item": "REQ-001", "issue": "ISSUE-001-deliver-story", "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": sha, "attempt": 1, "evidence": ["review"]}), encoding="utf-8")
         blocked = self.invoke("push", review_authorized=False, extra=["--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", sha, "--review-attempt", "1", "--review-receipt", str(wrong)])
         self.assertEqual(blocked["status"], "BLOCKED")
         self.assertEqual(blocked["error"]["location"], "review_receipt")
         self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in blocked["evidence"]))
+
+        canonical = self.workspace / "work" / "requirements" / "REQ-001" / "reviews" / "ISSUE-001-deliver-story" / "attempt-1-{}.json".format(sha)
+        canonical.parent.mkdir(parents=True, exist_ok=True)
+        base_payload = {"evidence_owner": "work-item", "work_item": "REQ-001", "issue": "ISSUE-001-deliver-story", "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": sha, "attempt": 1, "evidence": ["review"]}
+        arguments = ["--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", sha, "--review-attempt", "1", "--review-receipt", str(canonical)]
+        for mutation in (
+            {"evidence": []}, {"evidence": [" "]}, {"evidence": [None]}, {"work_item": "REQ-999"},
+        ):
+            with self.subTest(mutation=mutation):
+                canonical.write_text(json.dumps(dict(base_payload, **mutation)), encoding="utf-8")
+                rejected = self.invoke("push", review_authorized=False, extra=arguments)
+                self.assertEqual(rejected["status"], "BLOCKED")
+                self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in rejected["evidence"]))
+        canonical.write_text(json.dumps(base_payload), encoding="utf-8")
+        unsafe_reviewer = self.invoke("push", review_authorized=False, extra=["--reviewer", " ", "--review-verdict", "APPROVED", "--reviewed-sha", sha, "--review-attempt", "1", "--review-receipt", str(canonical)])
+        self.assertEqual(unsafe_reviewer["status"], "BLOCKED")
+        self.assertEqual(unsafe_reviewer["error"]["location"], "review_authorization")
+
+    def test_inspect_is_read_only_remote_preflight_without_review_receipt(self) -> None:
+        before_refs = self.git(self.remote, "show-ref").stdout
+        before_config = self.git(self.target, "config", "--local", "--list", "--show-origin").stdout
+        inspected = self.invoke("inspect", review_authorized=False)
+        self.assertEqual(inspected["status"], "PASS")
+        self.assertTrue(any("ls-remote" in item["source"] for item in inspected["evidence"]))
+        self.assertEqual(self.git(self.remote, "show-ref").stdout, before_refs)
+        self.assertEqual(self.git(self.target, "config", "--local", "--list", "--show-origin").stdout, before_config)
+        self.assertEqual(inspected["changed_targets"], [])
 
     def test_nonzero_after_real_commit_or_push_reports_observed_changes(self) -> None:
         before = self.git(self.target, "rev-parse", "HEAD").stdout.strip()

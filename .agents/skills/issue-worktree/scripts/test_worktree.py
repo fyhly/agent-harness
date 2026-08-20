@@ -95,7 +95,7 @@ exec "$REAL_GIT" "$@"
 
     def post_success_failure_env(self, mode: str) -> dict:
         wrapper_dir = self.base / "git-wrapper-post-success-{}".format(mode)
-        wrapper_dir.mkdir()
+        wrapper_dir.mkdir(exist_ok=True)
         wrapper = wrapper_dir / "git"
         wrapper.write_text(
             """#!/bin/sh
@@ -103,6 +103,7 @@ matched=0
 case "$FAIL_MODE:$*" in
   update-ref:*\ update-ref\ *) matched=1 ;;
   worktree-add:*\ worktree\ add\ *) matched=1 ;;
+  worktree-remove:*\ worktree\ remove\ *) matched=1 ;;
 esac
 "$REAL_GIT" "$@"
 status=$?
@@ -322,11 +323,56 @@ exit "$status"
         cleaned = self.invoke("cleanup", work_item=work_item, issue=issue)
         self.assertEqual(cleaned["status"], "PASS")
         self.assertEqual(cleaned["details"]["binding_mode"], "LEGACY_TOPIC_ONLY")
-        self.assertNotEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)], check=False).returncode, 0)
+        self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)], check=False).returncode, 0)
         self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "PASS")
         recreated = self.invoke("create", work_item=work_item, issue=issue)
         self.assertEqual(recreated["status"], "PASS")
         self.assertEqual(recreated["details"]["binding_mode"], "IDENTITY_BOUND")
+
+    def test_legacy_retirement_failures_reconcile_and_retry_to_completion(self) -> None:
+        cases = (("update-ref", False), ("update-ref", True), ("worktree-remove", False), ("worktree-remove", True))
+        for number, (failure_point, timeout) in enumerate(cases, start=130):
+            work_item = "REQ-{}".format(number)
+            issue = "ISSUE-{}-retire-{}-{}".format(number, failure_point, "timeout" if timeout else "nonzero")
+            branch = "feature/{}".format(issue.split("-", 2)[2])
+            target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
+            target.parent.mkdir()
+            self.git(self.repo, "worktree", "add", "-b", branch, str(target), self.repo_base_sha)
+            legacy = "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch)
+            self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
+            env = self.post_success_timeout_env(failure_point) if timeout else self.post_success_failure_env(failure_point)
+            with self.subTest(failure_point=failure_point, timeout=timeout):
+                failed = self.invoke("cleanup", work_item=work_item, issue=issue, env=env)
+                self.assertEqual(failed["status"], "FAIL")
+                self.assertTrue(any("retired-topic-bindings" in item for item in failed["changed_targets"]))
+                if failure_point == "update-ref":
+                    self.assertTrue(target.exists())
+                    self.assertTrue(failed["details"]["worktree_registered"])
+                else:
+                    self.assertFalse(target.exists())
+                    self.assertFalse(failed["details"]["worktree_registered"])
+                    self.assertTrue(any(item.startswith("deleted:worktree-registration:") for item in failed["changed_targets"]))
+                retried = self.invoke("cleanup", work_item=work_item, issue=issue)
+                self.assertEqual(retried["status"], "PASS", retried)
+                self.assertFalse(target.exists())
+                self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)], check=False).returncode, 0)
+
+    def test_missing_target_cleanup_finishes_safe_legacy_retirement_without_branch_deletion(self) -> None:
+        work_item = "REQ-140"
+        issue = "ISSUE-140-missing-target-retirement"
+        branch = "feature/missing-target-retirement"
+        target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
+        target.parent.mkdir()
+        self.git(self.repo, "worktree", "add", "-b", branch, str(target), self.repo_base_sha)
+        legacy = "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch)
+        self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
+        self.git(self.repo, "worktree", "remove", str(target))
+        cleaned = self.invoke("cleanup", work_item=work_item, issue=issue)
+        self.assertEqual(cleaned["status"], "PASS", cleaned)
+        self.assertFalse(target.exists())
+        self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)], check=False).returncode, 0)
+        self.assertNotEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", legacy], check=False).returncode, 0)
+        self.assertTrue(any("retired-topic-bindings" in item for item in cleaned["changed_targets"]))
 
     def test_all_branch_mappings_and_unbounded_sequence(self) -> None:
         mappings = {

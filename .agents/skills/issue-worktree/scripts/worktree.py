@@ -373,22 +373,82 @@ def create_branch_binding(repo: Path, target: Path, work_item: str, issue: str, 
     return [proof]
 
 
-def retire_legacy_binding(repo: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> Tuple[List[Dict[str, str]], List[str]]:
+def retirement_refs(branch: str, base_branch: str, target_kind: str, target_id: str) -> Tuple[str, str]:
+    return (
+        "refs/dsh/retired-topic-bindings/heads/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch),
+        "refs/dsh/retired-topic-bindings/bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch),
+    )
+
+
+def observe_retirement_state(repo: Path, target: Path, branch: str, base_branch: str, target_kind: str, target_id: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
     legacy = legacy_binding_ref(repo, branch, base_branch, target_kind, target_id)
-    retired_head = "refs/dsh/retired-topic-bindings/heads/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
-    retired_base = "refs/dsh/retired-topic-bindings/bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
-    for ref in (retired_head, retired_base):
-        if run_git(repo, "check-ref-format", ref).returncode or run_git(repo, "show-ref", "--verify", "--quiet", ref).returncode == 0:
-            raise ContractError("BLOCKED", ref, "旧 topic-only 绑定的退休 Ref 不规范或已存在", "人工核对退休记录，禁止覆盖")
-    transaction = (
-        "start\ncreate {retired_head} {head}\ncreate {retired_base} {base}\n"
-        "delete refs/heads/{branch} {head}\ndelete {legacy} {base}\nprepare\ncommit\n"
-    ).format(branch=branch, head=head, legacy=legacy, base=base_sha, retired_head=retired_head, retired_base=retired_base)
+    retired_head, retired_base = retirement_refs(branch, base_branch, target_kind, target_id)
+    refs = {
+        "branch_sha": ("refs/heads/{}".format(branch), run_git(repo, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(branch))),
+        "legacy_sha": (legacy, run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(legacy))),
+        "retired_head_sha": (retired_head, run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(retired_head))),
+        "retired_base_sha": (retired_base, run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(retired_base))),
+    }
+    records, registration_proof = read_worktree_records(repo)
+    record = find_target_record(records, target)
+    state = {name: proc.stdout.strip().lower() if proc.returncode == 0 else None for name, (_, proc) in refs.items()}
+    state.update({"worktree_registered": record is not None, "registered_branch": record.get("branch") if record else None, "registered_head": record.get("HEAD", "").lower() if record else None, "target_exists": target.exists(), "worktree": str(target), "retired_head_ref": retired_head, "retired_base_ref": retired_base, "legacy_ref": legacy})
+    proofs = [evidence("命令输出", "git rev-parse {}^{{commit}}".format(ref), command_reference(proc), "回读 legacy retirement Ref 状态") for ref, proc in refs.values()]
+    proofs.extend([registration_proof, evidence("文件", str(target), "exists={}".format(state["target_exists"]), "回读 retirement 后目标路径")])
+    return state, proofs
+
+
+def retirement_changes(state: Dict[str, object], head: str, base_sha: str) -> List[str]:
+    changed = []
+    if state["retired_head_sha"] == head:
+        changed.append("{}@{}".format(state["retired_head_ref"], head))
+    if state["retired_base_sha"] == base_sha:
+        changed.append("{}@{}".format(state["retired_base_ref"], base_sha))
+    if state["branch_sha"] is None:
+        changed.append("deleted:refs/heads/{}".format(str(state.get("branch", ""))))
+    if state["legacy_sha"] is None:
+        changed.append("deleted:{}".format(state["legacy_ref"]))
+    return changed
+
+
+def retire_legacy_binding(repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> Tuple[List[Dict[str, str]], List[str]]:
+    state, proofs = observe_retirement_state(repo, target, branch, base_branch, target_kind, target_id)
+    state["branch"] = branch
+    active = state["branch_sha"] == head and state["legacy_sha"] == base_sha and state["retired_head_sha"] is None and state["retired_base_sha"] is None
+    prepared = state["branch_sha"] == head and state["legacy_sha"] is None and state["retired_head_sha"] == head and state["retired_base_sha"] == base_sha
+    retired = state["branch_sha"] is None and state["legacy_sha"] is None and state["retired_head_sha"] == head and state["retired_base_sha"] == base_sha
+    if prepared or retired:
+        return proofs, []
+    if not active:
+        raise ContractError("BLOCKED", branch, "旧 binding 的 active/prepared/retired Ref 状态不精确，拒绝猜测或覆盖", "核对 branch、legacy 与 retired refs", proofs, details=state)
+    retired_head, retired_base = retirement_refs(branch, base_branch, target_kind, target_id)
+    transaction = "start\ncreate {retired_head} {head}\ncreate {retired_base} {base}\ndelete {legacy} {base}\nprepare\ncommit\n".format(head=head, legacy=state["legacy_ref"], base=base_sha, retired_head=retired_head, retired_base=retired_base)
     proc = run_git(repo, "update-ref", "--stdin", input_text=transaction, reconcile_timeout=True)
-    proof = evidence("命令输出", "git update-ref --stdin <atomic legacy retirement>", command_reference(proc), "原子归档旧 topic-only Branch/Base 并释放确定性 Branch 名")
-    if proc.returncode:
-        raise ContractError("FAIL", branch, "旧 topic-only 绑定退休失败或超时", "检查原 Branch、旧绑定与退休 Ref 后再处理，禁止盲目重试", [proof])
-    return [proof], [retired_head, retired_base, "deleted:refs/heads/{}".format(branch), "deleted:{}".format(legacy)]
+    command_proof = evidence("命令输出", "git update-ref --stdin <atomic legacy retirement prepare>", command_reference(proc), "在移除 Worktree 前原子归档旧 Branch/Base 并退休 legacy binding；暂保 Branch 供非强制 remove")
+    observed, observed_proofs = observe_retirement_state(repo, target, branch, base_branch, target_kind, target_id)
+    observed["branch"] = branch
+    proofs.extend([command_proof] + observed_proofs)
+    prepared = observed["branch_sha"] == head and observed["legacy_sha"] is None and observed["retired_head_sha"] == head and observed["retired_base_sha"] == base_sha
+    changed = retirement_changes(observed, head, base_sha)
+    if proc.returncode or not prepared:
+        raise ContractError("FAIL", branch, "旧 binding retirement prepare 失败、超时或后置状态不完整；已回读全部副作用", "依据 observed refs/worktree 状态重试 cleanup", proofs, changed_targets=changed, details=observed)
+    return proofs, changed
+
+
+def adopt_retired_branch(repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> List[Dict[str, str]]:
+    state, proofs = observe_retirement_state(repo, target, branch, base_branch, target_kind, target_id)
+    retired = state["branch_sha"] == head and state["legacy_sha"] is None and state["retired_head_sha"] == head and state["retired_base_sha"] == base_sha and not state["worktree_registered"] and not state["target_exists"]
+    if not retired:
+        raise ContractError("BLOCKED", branch, "现有 Branch 既无完整身份 binding，也不是可验证的已退休 legacy Branch", "核对 retired refs 与精确 Branch/target 状态", proofs, details=state)
+    ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
+    transaction = "start\nverify refs/heads/{branch} {head}\ncreate {binding} {base}\nprepare\ncommit\n".format(branch=branch, head=head, binding=ref, base=base_sha)
+    proc = run_git(repo, "update-ref", "--stdin", input_text=transaction, reconcile_timeout=True)
+    proof = evidence("命令输出", "git update-ref --stdin <retired-branch identity adoption>", command_reference(proc), "保留旧 Branch 并原子添加完整 Work Item/Issue identity binding")
+    details, observed_proofs = observe_creation_state(repo, target, branch, ref)
+    if proc.returncode or details["observed_branch_sha"] != head or details["observed_binding_sha"] != base_sha:
+        changed = ["{}@{}".format(ref, base_sha)] if details["observed_binding_sha"] == base_sha else []
+        raise ContractError("FAIL", branch, "retired Branch identity adoption 失败、超时或后置状态不完整", "依据 observed Branch/Binding/target 状态重试 create", proofs + [proof] + observed_proofs, changed_targets=changed, details=details)
+    return proofs + [proof] + observed_proofs
 
 
 def read_worktree_records(repo: Path) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
@@ -585,6 +645,28 @@ def inspect_target(
     }, proofs
 
 
+def validate_retired_target(repo: Path, target: Path, branch: str, retired_head: str, state: Dict[str, object]) -> List[Dict[str, str]]:
+    if not target.is_dir() or not state["worktree_registered"] or state["registered_branch"] != "refs/heads/{}".format(branch) or state["registered_head"] != retired_head:
+        raise ContractError("BLOCKED", str(target), "retired marker 不能精确绑定当前 Worktree 注册记录", "核对精确 target、registered branch/HEAD 与 retired refs")
+    top = run_git(target, "rev-parse", "--show-toplevel")
+    common = run_git(target, "rev-parse", "--git-common-dir")
+    staged = run_git(target, "diff", "--cached", "--quiet", retired_head, "--")
+    unstaged = run_git(target, "diff", "--quiet", retired_head, "--")
+    untracked = run_git(target, "ls-files", "--others", "--exclude-standard", "-z")
+    proofs = [
+        evidence("命令输出", "git rev-parse --show-toplevel", command_reference(top), "验证 retired Worktree 顶层"),
+        evidence("命令输出", "git rev-parse --git-common-dir", command_reference(common), "验证 retired Worktree common-dir"),
+        evidence("命令输出", "git diff --cached --quiet <retired-head> --", command_reference(staged), "验证 retired Worktree staged 状态"),
+        evidence("命令输出", "git diff --quiet <retired-head> --", command_reference(unstaged), "验证 retired Worktree unstaged 状态"),
+        evidence("命令输出", "git ls-files --others --exclude-standard -z", "exit={}; paths={}".format(untracked.returncode, len([item for item in untracked.stdout.split("\0") if item])), "验证 retired Worktree untracked 状态"),
+    ]
+    if top.returncode or Path(top.stdout.strip()).resolve() != target.resolve() or common.returncode or git_path(target, common.stdout) != (repo / ".git").resolve():
+        raise ContractError("BLOCKED", str(target), "retired Worktree 不属于精确 Repo/路径", "修复关联后重试", proofs)
+    if staged.returncode or unstaged.returncode or untracked.returncode or untracked.stdout:
+        raise ContractError("BLOCKED", str(target), "retired Worktree 在上次 retirement 后不再 clean", "恢复到 retired HEAD 且清理未跟踪文件后重试", proofs)
+    return proofs
+
+
 def create(
     repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
 ) -> Dict[str, object]:
@@ -613,7 +695,11 @@ def create(
         branch_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(expected_ref))
         if branch_head.returncode or not SHA_RE.fullmatch(branch_head.stdout.strip()):
             raise ContractError("BLOCKED", branch, "无法验证现有 Issue Branch HEAD", "修复 Branch 后重试", proofs)
-        binding_proofs, _ = validate_binding(repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, branch_head.stdout.strip().lower())
+        head = branch_head.stdout.strip().lower()
+        identity_ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
+        if run_git(repo, "show-ref", "--verify", "--quiet", identity_ref).returncode:
+            proofs.extend(adopt_retired_branch(repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, head))
+        binding_proofs, _ = validate_binding(repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, head)
         proofs.extend(binding_proofs)
     else:
         proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=True))
@@ -671,124 +757,80 @@ def cleanup(
 ) -> Dict[str, object]:
     proofs = validate_repo(repo)
     proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
-    records, registration_proof = read_worktree_records(repo)
-    proofs.append(registration_proof)
-    record = find_target_record(records, target)
+    state, state_proofs = observe_retirement_state(repo, target, branch, base_branch, target_kind, target_id)
+    state["branch"] = branch
+    proofs.extend(state_proofs)
+    prepared = state["branch_sha"] is not None and state["branch_sha"] == state["retired_head_sha"] and state["legacy_sha"] is None and state["retired_base_sha"] == base_sha
+    retired = state["branch_sha"] is None and state["legacy_sha"] is None and state["retired_head_sha"] is not None and state["retired_base_sha"] == base_sha
+
     if not target.exists():
-        if record is not None:
-            raise ContractError(
-                "BLOCKED",
-                str(target),
-                "Worktree 路径缺失但 Git 注册记录仍存在",
-                "人工核对该精确记录后使用非强制 Git 命令恢复或清理",
-                proofs,
-            )
-        expected_ref = "refs/heads/{}".format(branch)
-        conflicting = next((item for item in records if item.get("branch") == expected_ref), None)
+        if state["worktree_registered"]:
+            raise ContractError("BLOCKED", str(target), "Worktree 路径缺失但精确 Git 注册记录仍存在", "人工恢复路径或核对精确非强制清理", proofs, details=state)
+        records, _ = read_worktree_records(repo)
+        conflicting = next((item for item in records if item.get("branch") == "refs/heads/{}".format(branch)), None)
         if conflicting is not None:
-            raise ContractError(
-                "BLOCKED",
-                branch,
-                "目标路径缺失，但确定性 Branch 已登记在其他 Worktree：{}".format(
-                    conflicting.get("worktree", "unknown")
-                ),
-                "核对并安全清理该 Branch 对应的精确 Worktree 后重试",
-                proofs,
-            )
-        branch_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(expected_ref))
-        if branch_head.returncode == 0:
-            binding_proofs, _ = validate_binding(repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, branch_head.stdout.strip().lower())
+            raise ContractError("BLOCKED", branch, "目标路径缺失，但 Branch 已登记在其他 Worktree：{}".format(conflicting.get("worktree", "unknown")), "核对并安全清理冲突 Worktree", proofs, details=state)
+        if retired:
+            raise ContractError("BLOCKED", branch, "旧 Branch 意外缺失；cleanup 不删除 Branch", "从 retired head 恢复 Branch 后重试", proofs, details=state)
+        if prepared:
+            proofs.append(evidence("文件", str(target), "absent", "retired refs 精确一致、Branch 保留且目标/登记均已移除"))
+            return result("PASS", "旧 topic-only binding 已退休且 Branch 保留；cleanup 幂等完成", proofs=proofs, details=state)
+        if state["branch_sha"]:
+            binding_proofs, mode = validate_binding(repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, str(state["branch_sha"]), allow_legacy_cleanup=True)
             proofs.extend(binding_proofs)
-        elif branch_head.returncode in (1, 128):
-            retired_head = "refs/dsh/retired-topic-bindings/heads/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
-            retired_base = "refs/dsh/retired-topic-bindings/bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
-            old_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(retired_head))
-            old_base = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(retired_base))
-            proofs.extend([
-                evidence("命令输出", "git rev-parse <retired-topic-head>^{commit}", command_reference(old_head), "验证旧 topic-only Branch 已退休"),
-                evidence("命令输出", "git rev-parse <retired-topic-base>^{commit}", command_reference(old_base), "验证旧 topic-only Base 已退休"),
-            ])
-            if old_head.returncode or old_base.returncode or old_base.stdout.strip().lower() != base_sha:
-                raise ContractError("BLOCKED", branch, "目标、Branch 与可验证退休记录均缺失，无法确认 cleanup 身份", "使用原始 Evidence 恢复精确注册 Worktree 或人工核对", proofs)
-            proofs.append(evidence("文件", str(target), "absent", "旧 topic-only Worktree 已退休，cleanup 幂等完成"))
-            return result("PASS", "旧 topic-only Worktree 已不存在且退休记录一致；未声称 Work Item/Issue 身份", proofs=proofs)
-        else:
-            raise ContractError("FAIL", branch, "无法确认已清理 Branch 状态", "修复 Git Ref 后重试", proofs)
-        proofs.append(evidence("文件", str(target), "absent", "目标已不存在，cleanup 幂等完成"))
-        return result("PASS", "Issue Worktree 已不存在且完整身份绑定 Branch 一致", proofs=proofs)
+            if mode == "LEGACY_TOPIC_ONLY":
+                head = str(state["branch_sha"])
+                retirement_proofs, changed = retire_legacy_binding(repo, target, branch, base_branch, base_sha, target_kind, target_id, head)
+                proofs.extend(retirement_proofs)
+                return result("PASS", "目标已缺失；已安全退休旧 binding 并保留 Branch", changed_targets=changed, proofs=proofs, details=state)
+            proofs.append(evidence("文件", str(target), "absent", "identity-bound target 已不存在，Branch 保留"))
+            return result("PASS", "Issue Worktree 已不存在且 identity-bound Branch 一致", proofs=proofs, details=state)
+        raise ContractError("BLOCKED", branch, "目标、active refs 与精确 retired refs 均不完整", "使用原始 Evidence 恢复或人工核对", proofs, details=state)
 
-    try:
-        details, target_proofs = inspect_target(
-            repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id,
-            allow_legacy_cleanup=True,
-        )
-    except ContractError as exc:
-        exc.proofs = proofs + exc.proofs
-        raise
-    proofs.extend(target_proofs)
-    if not details["clean"]:
-        raise ContractError(
-            "BLOCKED",
-            str(target),
-            "拒绝清理 dirty Worktree",
-            "先提交或以可恢复方式保存改动，再重试 cleanup",
-            proofs,
-        )
+    changed: List[str] = []
+    legacy_head: Optional[str] = None
+    if retired or prepared:
+        legacy_head = str(state["retired_head_sha"])
+        proofs.extend(validate_retired_target(repo, target, branch, legacy_head, state))
+        binding_mode = "LEGACY_TOPIC_ONLY"
+    else:
+        try:
+            details, target_proofs = inspect_target(repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, allow_legacy_cleanup=True)
+        except ContractError as exc:
+            exc.proofs = proofs + exc.proofs
+            raise
+        proofs.extend(target_proofs)
+        if not details["clean"]:
+            raise ContractError("BLOCKED", str(target), "拒绝清理 dirty Worktree", "先提交或以可恢复方式保存改动，再重试 cleanup", proofs)
+        binding_mode = str(details["binding_mode"])
+        if binding_mode == "LEGACY_TOPIC_ONLY":
+            legacy_head = str(details["head"]).lower()
+            retirement_proofs, retirement_changed = retire_legacy_binding(repo, target, branch, base_branch, base_sha, target_kind, target_id, legacy_head)
+            proofs.extend(retirement_proofs)
+            changed.extend(retirement_changed)
 
-    proc = run_git(repo, "worktree", "remove", str(target))
-    proofs.append(
-        evidence(
-            "命令输出",
-            "git -C {} worktree remove {}".format(repo, target),
-            command_reference(proc),
-            "非强制 Worktree 清理动作",
-        )
-    )
-    if proc.returncode:
-        raise ContractError(
-            "FAIL",
-            str(target),
-            "Git Worktree 清理失败",
-            "根据命令 Evidence 修复后重试",
-            proofs,
-        )
+    proc = run_git(repo, "worktree", "remove", str(target), reconcile_timeout=True)
+    proofs.append(evidence("命令输出", "git -C {} worktree remove {}".format(repo, target), command_reference(proc), "在 legacy refs 已退休后执行非强制 Worktree 清理"))
     post_records, post_registration_proof = read_worktree_records(repo)
     proofs.append(post_registration_proof)
-    if target.exists() or find_target_record(post_records, target) is not None:
-        raise ContractError(
-            "FAIL",
-            str(target),
-            "清理后目标或注册记录仍存在",
-            "人工核对精确 Worktree 状态",
-            proofs,
-        )
-    changed = [str(target)]
-    if details["binding_mode"] == "LEGACY_TOPIC_ONLY":
-        retirement_proofs, retirement_changes = retire_legacy_binding(
-            repo, branch, base_branch, base_sha, target_kind, target_id, str(details["head"]).lower()
-        )
-        proofs.extend(retirement_proofs)
-        changed.extend(retirement_changes)
-    else:
+    target_exists = target.exists()
+    registered = find_target_record(post_records, target) is not None
+    if not target_exists:
+        changed.append("deleted:{}".format(target))
+    if not registered:
+        changed.append("deleted:worktree-registration:{}".format(target))
+    post_details = {"repo": str(repo), "worktree": str(target), "branch": branch, "removed": not target_exists and not registered, "binding_mode": binding_mode, "target_exists": target_exists, "worktree_registered": registered}
+    if proc.returncode or target_exists or registered:
+        raise ContractError("FAIL", str(target), "Git Worktree remove 失败、超时或后置状态不完整；已回读副作用", "依据 target/registration/retired refs 状态重试 cleanup", proofs, changed_targets=changed, details=post_details)
+    if binding_mode == "LEGACY_TOPIC_ONLY" and run_git(repo, "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)).returncode:
+        raise ContractError("FAIL", branch, "legacy cleanup 后 Branch 意外缺失；cleanup 禁止删除 Branch", "从 retired head 恢复 Branch", proofs, changed_targets=changed, details=post_details)
+    if binding_mode == "IDENTITY_BOUND":
         branch_check = run_git(repo, "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch))
-        if branch_check.returncode != 0:
-            raise ContractError("FAIL", branch, "cleanup 后 Branch 意外缺失", "从 Git 恢复 Branch 并检查 Repo", proofs)
-        proofs.append(evidence("命令输出", "git -C {} show-ref --verify --quiet refs/heads/{}".format(repo, branch), command_reference(branch_check), "identity-bound cleanup 后 Branch 已保留"))
-    proofs.append(
-        evidence(
-            "文件",
-            str(target),
-            "path=absent; worktree-registration=absent",
-            "清理后目标路径和精确 Git Worktree 登记均不存在",
-        )
-    )
-    return result(
-        "PASS",
-        "已安全移除 clean Issue Worktree" + ("并退休旧 topic-only 绑定" if details["binding_mode"] == "LEGACY_TOPIC_ONLY" else "，并保留身份绑定 Branch"),
-        changed_targets=changed,
-        proofs=proofs,
-        details={"repo": str(repo), "worktree": str(target), "branch": branch, "removed": True, "binding_mode": details["binding_mode"]},
-    )
+        proofs.append(evidence("命令输出", "git show-ref --verify --quiet refs/heads/{}".format(branch), command_reference(branch_check), "identity-bound cleanup 后 Branch 已保留"))
+        if branch_check.returncode:
+            raise ContractError("FAIL", branch, "cleanup 后 identity-bound Branch 意外缺失", "恢复 Branch 并检查 Repo", proofs, changed_targets=changed, details=post_details)
+    proofs.append(evidence("文件", str(target), "path=absent; worktree-registration=absent", "目标路径和精确 Git Worktree 登记均不存在"))
+    return result("PASS", "已安全移除 clean Issue Worktree" + ("并先退休旧 topic-only binding" if binding_mode == "LEGACY_TOPIC_ONLY" else "，并保留 identity-bound Branch"), changed_targets=changed, proofs=proofs, details=post_details)
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:

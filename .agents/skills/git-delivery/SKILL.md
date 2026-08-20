@@ -101,7 +101,7 @@ inputs:
     type: reviewer + verdict + reviewed SHA + attempt + receipt path
     required: push 为 true
     source: 当前 Independent Review 与父 Work Item Evidence owner
-    validation: reviewer 非空；verdict 精确 APPROVED；reviewed SHA 等于当前 HEAD；attempt 为正整数；receipt 是 workspace/work/ 下普通 JSON 文件
+    validation: reviewer 匹配安全 identity 字符集；verdict 精确 APPROVED；reviewed SHA 等于当前 HEAD；attempt 为正整数；receipt realpath 精确为 work/<type>/<work-item>/reviews/<issue>/attempt-<attempt>-<sha>.json，evidence 为非空且无空白项的字符串列表
     sensitive: false
 ```
 
@@ -121,16 +121,20 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
 
 ## 动作契约
 
-- `inspect`：解析唯一实际 Push Target，只读返回本地 HEAD、Upstream 配置及本地跟踪 SHA、真实远端
-  Branch SHA、staged / unstaged / untracked 状态；错误 Upstream 或多个 Push URL 返回 `BLOCKED`。
+- `inspect`：无需 Review receipt 的只读 preflight；解析唯一实际 Push Target，只读返回本地 HEAD、Upstream
+  配置及本地跟踪 SHA、真实远端 Branch SHA、staged / unstaged / untracked 状态；错误 Upstream 或多个 Push URL
+  返回 `BLOCKED`。它允许 Remote 读取，但不执行 Push、配置写入或任何 Remote 写入，`changed_targets` 恒为空。
 - `commit`：以 `git write-tree` 冻结调用前显式 staged Tree，内置调用 master path guard 验证同一 Tree，
   再用 `git commit-tree` 创建单父 Commit，并以带旧 HEAD 的 `git update-ref` compare-and-swap 原子推进
   Branch。存在 unstaged、untracked、冲突或空 Index 时 `BLOCKED`；冻结后 Index 改变不能改变 Commit Tree。
   Workspace `master` 的冻结 Tree 还必须保留 generic schema 与精确空 `services: {}`，并拒绝任何 tracked
   `docs/runbooks/*-deployment.md`；generic README/provider docs 允许。
-- `push`：在任何 Remote 读取/写入前，必须机械消费当前父 Work Item 的 structured Review receipt：
-  `evidence_owner=work-item`、完整 Work Item/Issue、Reviewer、`APPROVED`、当前精确 HEAD SHA、正整数 attempt
-  和非空 Evidence 必须与显式输入一致。缺少这些输入的历史 unrestricted push 调用一律 `BLOCKED` 并要求迁移；
+- `push`：在该 Push 动作触达任何 Remote 读取或写入前，必须机械消费当前父 Work Item 的 structured Review
+  receipt。receipt realpath 必须精确位于由 Work Item 前缀映射出的
+  `work/<requirements|bugs|incidents|tech-debt|maintenance>/<work-item>/reviews/<issue>/attempt-<attempt>-<sha>.json`；
+  `evidence_owner=work-item`、完整 Work Item/Issue、安全非空 Reviewer identity、`APPROVED`、当前精确 HEAD SHA、
+  正整数 attempt 和非空且无空白项的 Evidence 字符串列表必须与显式输入一致。缺少这些输入的历史 unrestricted
+  push 调用一律 `BLOCKED` 并要求迁移；
   该校验是契约消费，不声称密码学证明。随后要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的
   Remote，以及无法确认或等于目标 Branch 的远端默认分支；preflight 只接受 local/file、scp-like/ssh、http、https transport，并按精确
   Issue Worktree 的原生 `git -C` 语义解析 local、relative 与 file URL，经 realpath 冻结 canonical Target。

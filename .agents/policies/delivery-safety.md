@@ -45,8 +45,9 @@
   Formal Testing 都不是该本地状态的前置；
 - 顺序固定为：本地验证与 Self Review → 限定范围的本地 Commit SHA → 针对该 SHA 的 Independent Review
   → 非 Force Push → Draft PR → 当前 SHA 的 required CI → Formal Testing；
-- Push 在任何 Remote 动作前必须机械消费父 Work Item 持有的当前 SHA Review receipt（Reviewer、`APPROVED`、
-  reviewed SHA、attempt、Evidence）；旧 unrestricted 调用保持 `BLOCKED`。随后前后核对精确 Remote、Branch
+- 只读 `inspect` 可在 Review 前执行 Remote preflight 且不得写本地配置或 Remote；`push` 动作在触达任何
+  Remote 读写前必须机械消费父 Work Item canonical 路径持有的当前 SHA Review receipt（安全 Reviewer identity、
+  `APPROVED`、reviewed SHA、attempt、非空 Evidence）；旧 unrestricted push 调用保持 `BLOCKED`。随后前后核对精确 Remote、Branch
   和 SHA，禁止 Force Push、隐式 Fork、覆盖历史或向默认分支直接 Push；
 - PR 默认创建为 Draft，并关联精确 Issue、Head、Base 和 SHA；已有匹配 PR 时检查复用，不重复创建；
 - required CI 必须来自当前 PR Head SHA 的真实 Provider 结果；失败进入 Troubleshooting 修复循环，

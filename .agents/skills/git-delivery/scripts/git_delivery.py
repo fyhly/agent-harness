@@ -25,7 +25,15 @@ DATE_ISSUE_RE = re.compile(r"^ISSUE-([0-9]{8})-(" + SLUG + r")$")
 LEGACY_ISSUE_RE = re.compile(r"^ISSUE-([0-9]{3,})-(" + SLUG + r")$")
 SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+REVIEWER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$")
 SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+WORK_ITEM_DIRS = {
+    "REQ": "requirements",
+    "BUG": "bugs",
+    "INC": "incidents",
+    "DEBT": "tech-debt",
+    "MAINT": "maintenance",
+}
 BRANCH_TYPES = {
     "REQ": "feature",
     "BUG": "fix",
@@ -1080,28 +1088,40 @@ def commit_action(target: Path, branch: str, message: Optional[str], details: Di
 
 
 def validate_review_authorization(target: Path, reviewer: Optional[str], verdict: Optional[str], reviewed_sha: Optional[str], attempt: Optional[str], receipt_path: Optional[str], details: Dict[str, object], proofs: List[Dict[str, str]]) -> None:
-    if not reviewer or any(ord(char) < 32 for char in reviewer) or verdict != "APPROVED" or not reviewed_sha or not SHA_RE.fullmatch(reviewed_sha) or not attempt or not attempt.isdigit() or int(attempt) < 1 or not receipt_path:
-        raise DeliveryError("BLOCKED", "review_authorization", "Push 缺少当前精确 SHA 的有效 Independent Review 授权输入", "迁移调用方：提供 reviewer、APPROVED、reviewed-sha、正整数 review-attempt 和 Work Item review-receipt", proofs, details=details)
+    if not reviewer or not REVIEWER_RE.fullmatch(reviewer) or verdict != "APPROVED" or not reviewed_sha or not SHA_RE.fullmatch(reviewed_sha) or not attempt or not attempt.isdigit() or int(attempt) < 1 or not receipt_path or not receipt_path.strip():
+        raise DeliveryError("BLOCKED", "review_authorization", "Push 缺少当前精确 SHA 的有效 Independent Review 授权输入", "提供安全 reviewer identity、APPROVED、reviewed-sha、正整数 review-attempt 和 canonical Work Item review-receipt", proofs, details=details)
     local_sha = str(details["local_sha"]).lower()
-    if reviewed_sha.lower() != local_sha:
+    reviewed_sha = reviewed_sha.lower()
+    if reviewed_sha != local_sha:
         raise DeliveryError("BLOCKED", "reviewed_sha", "Review SHA 与当前 HEAD 不一致", "对当前 HEAD 重新 Independent Review 并提供新 receipt", proofs, details=details)
-    raw = Path(receipt_path)
     workspace = target.parents[2].resolve()
-    receipt = (raw if raw.is_absolute() else workspace / raw).resolve(strict=False)
+    work_item = str(details["work_item"])
+    issue = str(details["issue"])
+    owner_root = (workspace / "work" / WORK_ITEM_DIRS[work_item.split("-", 1)[0]] / work_item).resolve(strict=False)
+    expected_receipt = owner_root / "reviews" / issue / "attempt-{}-{}.json".format(int(attempt), reviewed_sha)
+    raw = Path(receipt_path)
+    supplied = raw if raw.is_absolute() else workspace / raw
     try:
-        receipt.relative_to(workspace / "work")
+        receipt = supplied.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 不存在或 realpath 无法解析", "提供父 Work Item canonical review receipt", proofs, details=details) from exc
+    if receipt != expected_receipt or supplied.is_symlink() or not receipt.is_file():
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 必须是父 Work Item 下 Issue/attempt/SHA 专属的 canonical 普通 JSON 文件", "使用 work/<type>/<work-item>/reviews/<issue>/attempt-<attempt>-<sha>.json", proofs, details=details)
+    try:
+        receipt.relative_to(owner_root)
     except ValueError as exc:
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 必须位于当前 Workspace 的 work/ Evidence 所有权边界", "将当前 Review receipt 写入父 Work Item 并传入该路径", proofs, details=details) from exc
-    if receipt.is_symlink() or not receipt.is_file():
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 不存在、不是普通文件或是符号链接", "提供父 Work Item 中现存的普通 JSON receipt", proofs, details=details)
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt realpath 不属于精确父 Work Item", "将 receipt 写入当前 Work Item canonical 路径", proofs, details=details) from exc
     try:
         payload = json.loads(receipt.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 不是可读 JSON", "修复父 Work Item receipt 后重试", proofs, details=details) from exc
-    expected = {"evidence_owner": "work-item", "work_item": details["work_item"], "issue": details["issue"], "reviewer": reviewer, "verdict": "APPROVED", "reviewed_sha": local_sha, "attempt": int(attempt)}
-    if not isinstance(payload, dict) or any(payload.get(key) != value for key, value in expected.items()) or not isinstance(payload.get("evidence"), list) or not payload["evidence"]:
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 未满足 Work Item evidence contract 或与授权输入不一致", "由 Evidence owner 为当前 SHA 写入完整 structured receipt 后重试", proofs, details=details)
-    proofs.append(evidence("文件", str(receipt), "schema=work-item-review-receipt; reviewed_sha={}; attempt={}".format(local_sha, attempt), "机械消费当前 SHA 的 Review Evidence；不声称密码学证明"))
+    expected = {"evidence_owner": "work-item", "work_item": work_item, "issue": issue, "reviewer": reviewer, "verdict": "APPROVED", "reviewed_sha": local_sha, "attempt": int(attempt)}
+    if not isinstance(payload, dict) or any(payload.get(key) != value for key, value in expected.items()):
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 身份、Reviewer、verdict、SHA 或 attempt 不精确匹配", "由父 Work Item Evidence owner 为当前 SHA 写入 receipt", proofs, details=details)
+    evidence_items = payload.get("evidence")
+    if not isinstance(evidence_items, list) or not evidence_items or any(not isinstance(item, str) or not item.strip() for item in evidence_items):
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt evidence 必须是非空、无空白项的字符串列表", "记录至少一条非空 Review Evidence 引用", proofs, details=details)
+    proofs.append(evidence("文件", str(receipt), "schema=work-item-review-receipt; reviewed_sha={}; attempt={}".format(local_sha, attempt), "机械消费当前 SHA 的父 Work Item Review Evidence；不声称密码学证明"))
     details["review_authorization"] = expected
 
 
