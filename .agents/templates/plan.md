@@ -6,7 +6,7 @@
 - Issue：`<../issues/<同一 ISSUE-ID>.md 相对链接>`
 - 父 Work Item：`<父级主记录相对链接>`
 - Work Item 类型：`<Requirement|Bug|Incident|Tech Debt|Maintenance>`
-- Milestone：`<Requirement 的唯一 Milestone README 相对链接；其他类型填 NONE>`
+- Milestone：`<新日期型 Requirement 的唯一 Milestone README 相对链接；旧 Requirement 与其他四类填 NONE>`
 - Service / Workspace：`<已确认目标或 UNKNOWN>`
 - 状态：`<DRAFT|READY|BLOCKED|SUPERSEDED>`
 - Author / Developer：`<执行者或 UNKNOWN>`

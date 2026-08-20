@@ -9,9 +9,10 @@
 - `repos/<service>/` 是独立 Git Repository 的基准视图，不直接进行 Work Item 开发；
 - 外层 Workspace 不把 `repos/<service>/` 或 `worktrees/...` 登记为 Submodule、Gitlink 或普通文件；
 - 开发隔离单位固定为 `Issue → Plan → Branch → Worktree → PR`；
-- 实际开发仅位于 `worktrees/<work-item-id>/<issue-id>-<service>/`；
-- 一个 Work Item、同一 Service 可以有多个独立 Issue 和 Worktree；Workspace protocol 目标使用保留的
-  `workspace` ID 复用同一 Skill，不允许原生 Git Bootstrap 例外；
+- 实际开发仅位于 `worktrees/<work-item-id>/<issue-id>-<target>/`；Target 必须明确为外层 `workspace` 或一个
+  Service，名为 `workspace` 的 Service 使用 `service-workspace` 路径后缀消歧；
+- 一个 Work Item、同一 Target 可以有多个独立 Issue 和 Worktree；Workspace protocol 目标复用同一 Skill，
+  不允许原生 Git Bootstrap 例外；
 - 目标 Base 为 `master` 时，Git Delivery 必须以 integrated frozen-tree master path guard 作为唯一执行 owner：
   exact staged Tree 只允许 `work/README.md` 和五类目录 README；业务分支允许跟踪 Work Item 实例；
 - 禁止直接修改默认分支，禁止 Force Push，禁止跨 Issue 混入无关修改。
@@ -43,7 +44,7 @@
 - `LOCAL_READY` 只依赖 Worktree 关联、本地验证和开发者自审的真实证据；PR、CI、Independent Review 与
   Formal Testing 都不是该本地状态的前置；
 - 顺序固定为：本地验证与 Self Review → 限定范围的本地 Commit SHA → 针对该 SHA 的 Independent Review
-  → 非 Force Push → Draft PR → 当前 SHA 的 required CI 与 Formal Testing；
+  → 非 Force Push → Draft PR → 当前 SHA 的 required CI → Formal Testing；
 - Push 前后核对精确 Remote、Branch 和 SHA，禁止 Force Push、隐式 Fork、覆盖历史或向默认分支直接 Push；
 - PR 默认创建为 Draft，并关联精确 Issue、Head、Base 和 SHA；已有匹配 PR 时检查复用，不重复创建；
 - required CI 必须来自当前 PR Head SHA 的真实 Provider 结果；失败进入 Troubleshooting 修复循环，

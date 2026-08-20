@@ -2,17 +2,17 @@
 
 ## 元数据
 
-- ID：`<Requirement 使用 ISSUE-YYYYMMDD-slug；其他类型使用 ISSUE-至少三位序号-slug>`
+- ID：`<新日期型 Requirement 使用 ISSUE-YYYYMMDD-slug；旧 Requirement 与其他四类使用 ISSUE-至少三位序号-slug>`
 - 父 Work Item：`<父级主记录相对链接>`
 - Work Item 类型：`<Requirement|Bug|Incident|Tech Debt|Maintenance>`
-- Milestone：`<Requirement 的唯一 Milestone README 相对链接；其他类型填 NONE>`
+- Milestone：`<新日期型 Requirement 的唯一 Milestone README 相对链接；旧 Requirement 与其他四类填 NONE>`
 - Plan：`<../plans/<同一 ISSUE-ID>.md 相对链接或 PENDING>`
 - Target 类型：`<workspace|service；必须且只能选择一个>`
 - Service ID：`<Target=service 时填写一个已确认 service-id；Target=workspace 时填 NOT_APPLICABLE>`
 - 状态：`<DRAFT|READY|IN_PROGRESS|BLOCKED|LOCAL_READY|READY_TO_MERGE|DONE|CANCELLED>`
 - Owner：`<负责人或 UNKNOWN>`
 
-本 Issue 文件是 Issue 当前状态的权威来源；Gate 或 Workflow 结果不会自动改写状态，状态变化必须由当前 Evidence 支持。Requirement Issue 只能归属一个 Milestone；变更归属时必须同步更新两个 Milestone 的 Issue 清单和依赖 Evidence。其他类型不使用 Milestone。
+本 Issue 文件是 Issue 当前状态的权威来源；Gate 或 Workflow 结果不会自动改写状态，状态变化必须由当前 Evidence 支持。新日期型 Requirement Issue 只能归属一个 Milestone；变更归属时必须同步更新两个 Milestone 的 Issue 清单和依赖 Evidence。旧 Requirement 与其他四类不使用 Milestone。
 
 ## 目标
 

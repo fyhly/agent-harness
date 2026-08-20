@@ -132,7 +132,7 @@ Intake
 | [`repos/`](repos/README.md) | `services.yaml` 中各 Service 的独立 Git Repository 本地基准视图 | Repository 接入，以及查证真实代码、测试、配置、调用关系和影响范围时 | 只通过 Repository Onboarding 按配置同步；不直接开发、不临时 Clone、不猜职责 |
 | `repos/<service>/` | 一个 Service 的真实代码、测试、配置及独立 Git 历史 | 影响分析、Planning 或为该 Service 创建 Worktree 前；读取其中实际存在的 scoped `AGENTS.md`、README 和构建入口 | 作为只读基准，不实施 Work Item 变更；发现意外修改立即停止并报告 |
 | `repos/<service>/docs/` | 单个 Service 自己维护的内部知识 | 当前任务涉及该 Service 的行为、接口、数据或运行约束时 | 按 Service 自身规范在对应 Issue Worktree 中维护；不把单服务正文复制到 Workspace 全局文档 |
-| [`worktrees/`](worktrees/README.md) | `worktrees/<work-item-id>/<issue-id>-<service>/` 下的 Issue 级实际开发区 | Issue 和 Plan 已通过 Development Ready，准备实现、测试、提交或安全清理时 | 只通过 Issue Worktree 协议创建/检查/清理；代码变更在此实施，并遵守目标 Service 自身指令 |
+| [`worktrees/`](worktrees/README.md) | `worktrees/<work-item-id>/<issue-id>-<target>/` 下的 Issue 级实际开发区 | Issue 和 Plan 已通过 Development Ready，准备实现、测试、提交或安全清理时 | 只通过 Issue Worktree 协议按 `workspace|service` Target 创建/检查/清理；代码变更在此实施，并遵守目标自身指令 |
 | `.codex-handoff/` | 历史实施交接材料 | 仅在审计框架建设历史或用户明确要求时 | 不是运行时 Source of Truth，不得提交，也不得用其历史状态覆盖当前 Evidence |
 
 ## 事实来源（Source of Truth）
@@ -164,10 +164,10 @@ Intake
 ## 开发与交付安全
 
 - 固定隔离单位为 `Work Item → Issue → Plan → Branch → Worktree → PR`；实际开发只在
-  `worktrees/<work-item-id>/<issue-id>-<service>/` 中进行。
-- Service 开发 Branch 固定为 `<type>/<issue-topic>`；类型由 Work Item 映射。新 Requirement Issue 的
+  `worktrees/<work-item-id>/<issue-id>-<target>/` 中进行；Target 必须明确为外层 `workspace` 或一个 Service。
+- Issue 开发 Branch 固定为 `<type>/<issue-topic>`；类型由 Work Item 映射。新 Requirement Issue 的
   `issue-topic` 取 `ISSUE-<YYYYMMDD>-<slug>` 的 `<slug>`；旧 Issue 继续取其既有语义后缀。Work Item ID、
-  Issue 日期或序号和 Service ID 不进入 Branch 名。
+  Issue 日期或序号和 Target ID 不进入 Branch 名。
 - Worktree 创建、检查和清理使用
   [`issue-worktree`](.agents/skills/issue-worktree/SKILL.md)；Commit 与非 Force Push 使用
   [`git-delivery`](.agents/skills/git-delivery/SKILL.md)；GitHub PR、CI 和 Review 使用

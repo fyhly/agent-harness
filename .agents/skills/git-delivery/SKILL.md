@@ -51,13 +51,13 @@ inputs:
     type: string
     required: true
     source: Work Item
-    validation: 日期型仅接受真实日历日 Requirement；其余五类旧格式只接受序号
+    validation: 日期型仅接受真实日历日 Requirement；旧 Requirement 与其他四类只接受序号格式
     sensitive: false
   issue:
     type: string
     required: true
     source: Issue
-    validation: 日期型 Requirement 只搭配真实日期型 Issue；五类旧 Work Item 只搭配旧序号 Issue
+    validation: 日期型 Requirement 只搭配真实日期型 Issue；旧 Requirement 与其他四类只搭配旧序号 Issue
     sensitive: false
   target_kind:
     type: enum(workspace, service)

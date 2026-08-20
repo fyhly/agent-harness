@@ -23,8 +23,8 @@ Gate 与下游交付细节只引用各自正式来源，不在本文件重复定
    记录决定、理由和影响再继续。该确认不授权 Merge，也不替代每次 Production Approval。
 3. **调用 Implementation Delivery**：从 Solution 和 Milestone/Issue 正式记录读取 `depends_on`；只选择
    所有依赖已完成且自身已就绪的 Milestone，并在其中只调度依赖已完成的 Ready Issue。按记录的执行方式和
-   写入边界形成可并行批次，逐个调用 Implementation Delivery（预定入口为
-   `.agents/workflows/implementation-delivery.md`）；Testing 由 Implementation Delivery 编排，本流程不重复
+   写入边界形成可并行批次，逐个调用 [Implementation Delivery](implementation-delivery.md)；Testing 由
+   Implementation Delivery 编排，本流程不重复
    定义。未满足依赖的对象保持 `BLOCKED`，不得以列表顺序、父级状态或推断代替依赖 Evidence。任何实质
    变更按第二步重新确认。
 4. **完成 Requirement**：汇总必需 Milestone 与 Issue 的完成和依赖关闭 Evidence，完成端到端业务场景或

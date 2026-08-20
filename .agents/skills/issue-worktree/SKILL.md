@@ -49,7 +49,7 @@ inputs:
     type: string
     required: true
     source: Issue
-    validation: 日期型 Requirement 只搭配真实日期型 Issue；五类旧 Work Item 只搭配旧序号 Issue
+    validation: 日期型 Requirement 只搭配真实日期型 Issue；旧 Requirement 与其他四类只搭配旧序号 Issue
     sensitive: false
   target_kind:
     type: enum(workspace, service)
@@ -121,7 +121,7 @@ details: 已解析的 Repo、Worktree、Branch、HEAD 与 clean 状态；不适�
   Submodule 或符号链接。
 - `repos/`、`worktrees/`、Work Item 目录和目标路径解析后必须留在 Workspace 内；拒绝 `..`、
   绝对标识覆盖、路径碰撞和符号链接越界。
-- `create` 与 `cleanup` 幂等；同一 Work Item、同一 Service 的不同 Issue 使用独立 Branch 和路径。
+- `create` 与 `cleanup` 幂等；同一 Work Item、同一 Target 的不同 Issue 使用独立 Branch 和路径。
 - `cleanup` 先检查 tracked、staged 与 untracked 变更；dirty 时返回 `BLOCKED`，从不使用 `--force`，
   从不删除 Branch，也不运行覆盖面更大的 `worktree prune`。
 - 同一精确目标的写动作必须由调用方串行化；不同 Issue 可独立执行。`update-ref` 或 `worktree add` 非零/

@@ -17,7 +17,7 @@
 ## 流程
 
 1. 确认当前目标、范围、Plan、依赖和未决问题没有变化；变化时停止并重新 Planning/决策。
-2. 按 [`worktrees/<work-item-id>/<issue-id>-<service>/`](../../worktrees/README.md)、类型分支映射和 Issue ID
+2. 按 [`worktrees/<work-item-id>/<issue-id>-<target>/`](../../worktrees/README.md)、类型分支映射和 Issue ID
    的业务语义后缀，
    调用 [Issue Worktree Skill](../skills/issue-worktree/SKILL.md) 的 `create`；创建后用 `inspect`
    核对 Repository、Branch、HEAD 和路径关联，禁止在 `repos/` 基准视图开发。

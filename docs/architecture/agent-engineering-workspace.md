@@ -78,7 +78,11 @@ agent-harness/
 没有真实证据时使用合法空结构或明确的 `UNKNOWN`、`NOT_CONFIGURED`，不得根据 Repo 名称猜测职责。
 该配置按 Branch 隔离：`master` 固定为空 mapping，业务分支保存本业务的一个或多个 Service。
 
-`work/` 只接受 Requirement、Bug、Incident、Tech Debt、Maintenance 五类 Work Item。Issue、Plan、Decision 和 Release 必须归属于具体父 Work Item，不建立全局集合。
+`work/` 只接受 Requirement、Bug、Incident、Tech Debt、Maintenance 五类 Work Item。新 Requirement 以
+`REQ-<YYYYMMDD>-<slug>` 为权威模型，按 `Requirement → Solution → Milestone → Issue → Plan` 渐进创建，
+从各对象 Markdown 读取状态且不预建 `status.yaml` 或空 `release/`；Bug、Incident、Tech Debt、Maintenance
+和旧序号 Requirement 五个兼容家族保留既有 ID、状态来源和必需结构。所有 Issue、Plan、Decision 和 Release
+都必须归属于具体父 Work Item，不建立全局集合。
 
 文档维护优先更新已有正式来源（Source of Truth），并在变更后检查协议、架构、系统知识和 Work Item 引用的一致性。
 
@@ -107,8 +111,9 @@ Runbook 路径固定为 `docs/runbooks/<service>-deployment.md`。接入只允�
 实际开发按 `worktrees/<work-item-id>/<issue-id>-<target>/` 隔离。`target_kind=service` 指向
 `repos/<service>/`，`target_kind=workspace` 指向 Workspace Repository 根；两者都使用确定性 Branch 与
 独立 Worktree，不保留 Workspace 原生 Git 例外。同一 Work Item、同一目标允许多个 Issue，各自使用
-`<type>/<issue-topic>` Branch；`issue-topic` 直接取自 `ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>`
-的语义后缀，不包含 Work Item ID、Issue 序号或目标 ID。
+`<type>/<issue-topic>` Branch。新日期型 Requirement 从 `ISSUE-<YYYYMMDD>-<slug>` 取 `<slug>`；Bug、
+Incident、Tech Debt、Maintenance 和旧 Requirement 从 `ISSUE-<至少三位序号>-<slug>` 取 `<slug>`。
+Work Item ID、Issue 日期/序号和目标 ID 均不进入 Branch 名。
 
 Issue Worktree 创建 Branch 时同时原子创建
 `refs/dsh/issue-bases/<branch>/<target-kind>/<target-id>/<base-branch>` Binding Ref，把 Base SHA、目标类型和

@@ -52,7 +52,6 @@ Requirement 的确认不授权 Merge，也不替代每次 Production Approval。
 | [Intake](intake.md) | 将请求唯一归类为五类 Work Item 之一 |
 | [Requirement Delivery](requirement-delivery.md) | Requirement 需求包、人工确认、依赖调度、Implementation Delivery 调用与 DoD 的唯一四步流程 |
 | [Requirement 兼容入口](requirement.md) | 将既有 Requirement Workflow 链接转到 Requirement Delivery，不再定义第二套流程 |
-| Implementation Delivery（预定入口 `.agents/workflows/implementation-delivery.md`） | 承接已确认且依赖就绪的 Issue 实施与交付；由对应独立 Issue 提供 |
 | [Bug](bug.md) | 以证据、复现、根因和回归测试修复普通缺陷 |
 | [Incident](incident.md) | 先止血和恢复，再完成根因、永久修复和复盘 |
 | [Tech Debt](tech-debt.md) | 在保持约定行为的前提下减少工程债务 |
@@ -62,7 +61,7 @@ Requirement 的确认不授权 Merge，也不替代每次 Production Approval。
 | [Implementation Delivery](implementation-delivery.md) | 由 Main Agent 只编排独立实现、Review、测试、人工 Merge 与适用发布闭环 |
 | [Troubleshooting](troubleshooting.md) | 用证据驱动的受限循环定位并修复根因 |
 | [Review](review.md) | 开发者自审、独立 Review、修复和复审 |
-| [Testing](testing.md) | 在 Review `APPROVED` 后按三级范围与四级环境执行版本绑定的 Formal Testing |
+| [Testing](testing.md) | 在当前 SHA 的 Review `APPROVED` 且 required CI `PASS` 后，按三级范围与四级环境执行版本绑定的 Formal Testing |
 | [Documentation Maintenance](documentation-maintenance.md) | 路由并维护正式 Source of Truth |
 | [Promotion](promotion.md) | 以同一 Artifact 逐级通过环境 Gate |
 | [Release](release.md) | 验证 Production 结果并关闭 Release |
