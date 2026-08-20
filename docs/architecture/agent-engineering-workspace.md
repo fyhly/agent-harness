@@ -148,8 +148,8 @@ agent-harness/
 3. 每条规则只有一处权威正文；其余出现位置只能是链接。
 4. 长期文档（`AGENTS.md`、`README.md`、`.agents/`、`docs/`）不包含运行时或 Provider 状态断言。
 5. 全部内部相对链接可解析，无断链。
-6. Workflow 的状态词表一致：`BLOCKED`、`ASK_HUMAN`、`FAIL`、`NOT_CONFIGURED`；额外状态必须在该 Workflow
-   中说明理由。
+6. Workflow 的状态词表一致：`BLOCKED`、`ASK_HUMAN`、`FAIL`、`NOT_CONFIGURED`。该阶段结构上不可能触发的状态
+   可以省略，但必须在该 Workflow 中说明为何不适用；额外状态同样必须在该 Workflow 中说明理由。
 7. 通用交付链不把 Repository 强制路由到特定 Provider；Provider 由 `docs/system/services.yaml` 的实际来源
    与逐次 preflight 决定。
 8. Workspace 顶层不出现被禁止的目录；`work/` 下不出现全局 `issues/`、`plans/`、`releases/`。
