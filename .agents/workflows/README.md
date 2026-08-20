@@ -24,10 +24,11 @@ Intake
 → 类型专属分析（Incident 先止血；Bug 先复现并确认根因）
 → Planning
 → Development ↔ Troubleshooting
-→ Developer Self Review
+→ Developer 本地验证与 Self Review
 → LOCAL_READY
-→ Local Commit SHA → Independent Review → Push → Draft PR → required CI → Formal Testing → READY_TO_MERGE
-→ 人工 Merge 决定与已验证默认分支 Commit
+→ 本地 Commit SHA → Independent Review
+→ APPROVED → Push → Draft PR → required CI → Formal Testing
+→ READY_TO_MERGE → 人工 Merge 决定与已验证默认分支 Commit
 → Build Once → 同一 Artifact Digest
 → Daily → Staging → 本次 Production 人工批准
 → Production → 发布后验证与稳定观察窗
@@ -51,6 +52,7 @@ Documentation Maintenance 贯穿所有阶段。
 | [Development](development.md) | 在 Issue 级隔离区实现代码与测试 |
 | [Troubleshooting](troubleshooting.md) | 用证据驱动的受限循环定位并修复根因 |
 | [Review](review.md) | 开发者自审、独立 Review、修复和复审 |
+| [Testing](testing.md) | 在 Review `APPROVED` 后按三级范围与四级环境执行版本绑定的 Formal Testing |
 | [Documentation Maintenance](documentation-maintenance.md) | 路由并维护正式 Source of Truth |
 | [Promotion](promotion.md) | 以同一 Artifact 逐级通过环境 Gate |
 | [Release](release.md) | 验证 Production 结果并关闭 Release |
