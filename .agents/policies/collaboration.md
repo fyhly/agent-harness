@@ -24,7 +24,8 @@
 ```yaml
 issue: <Issue ID>
 role: <Role>
-provider: <Provider 或人工执行者>
+executor: <人工或 Agent 执行实例>
+provider: <承载能力的 Provider；人工直接执行时 NONE>
 depends_on: [<上游 Issue 及其已验证版本>]
 base_sha: <40 位 Commit SHA>
 branch: <精确 Branch>
@@ -34,6 +35,8 @@ attempt: <单调递增的分派版本>
 done_when: <输出与停止条件>
 ```
 
+- `executor` 记录实际 assignee，`provider` 只记录承载能力的 Provider；人工执行者不是 Provider，直接执行
+  时 `provider` 为 `NONE`。
 - `depends_on`、Base SHA、Branch、Worktree、允许文件或 `attempt` 缺失、冲突或已过期时不得开始写入，任务为
   `BLOCKED`。
 - 只读 Reviewer/Tester 也必须收到精确目标 SHA、`attempt` 和 Evidence 范围；Task Packet 不提供预期结论。
@@ -50,13 +53,22 @@ role: <Role>
 attempt: <分派版本>
 base_sha: <起始 SHA>
 target_sha: <结果绑定 SHA 或 NONE>
-outcome: PASS | FAIL | APPROVED | CHANGES_REQUESTED | BLOCKED | NOT_CONFIGURED
+outcome: PASS | FAIL | APPROVED | CHANGES_REQUESTED | BLOCKED | ASK_HUMAN
+capabilities:
+  - capability: <能力>
+    provider: <Provider 或 NONE>
+    status: CONFIGURED | NOT_CONFIGURED | BLOCKED
+    evidence: <能力状态 Evidence>
 changed_files: [<实际变更>]
-evidence: [<命令、测试、Review 或 Provider Evidence>]
+evidence: [<命令、测试、Review 或任务 Evidence>]
 risks: [<已知风险>]
 blockers: [<阻塞及所需动作>]
 next: <下游角色或下一动作>
 ```
+
+`outcome` 只表达任务结果；`capabilities[].status` 分别表达能力/Provider 状态。必需能力
+`NOT_CONFIGURED` 时，任务 `outcome` 必须为 `BLOCKED`，并保留该能力的 `NOT_CONFIGURED` Evidence。
+需要人工决定时用 `outcome: ASK_HUMAN` 无损表达，受影响推进仍保持 `BLOCKED`。
 
 Coordinator 必须核对实际文件、Git/Provider 状态和 Evidence 后才能接受 Handoff。状态消息、完成声明或
 Handoff 本身都不能替代这些证据。
@@ -77,11 +89,11 @@ Handoff 本身都不能替代这些证据。
 
 ## 取消、失联与重新分配
 
-- 现任执行者活跃时，Coordinator 不得接管或重复其工作。只有任务已明确取消，或 Coordinator 已记录正式
-  reassign、递增 `attempt` 并发出新 Task Packet 后，新执行者才可接管。
-- reassign 前应先请求取消原执行；无法确认取消时，原 `attempt` 仍失效，新执行者必须先核对 Worktree 和
-  写入边界，发现并发写入即保持 `BLOCKED`。
-- 换人不授权 Coordinator 实施写入，也不允许旧执行者继续提交结果。
+- 现任执行者活跃时，Coordinator 不得直接接管或重复其工作。正式 reassign 必须先请求取消原任务、使旧
+  `attempt` 失效，再递增 `attempt` 并发出新 Task Packet。
+- 只有确认旧执行者已经停止后，新执行者才能复用同一 Worktree。无法确认时，该 Worktree 的接管保持
+  `BLOCKED`；如需继续，只能分派到不重叠的隔离目标或独立 Worktree，并在新 Task Packet 中明确边界。
+- 换人不授权 Coordinator 实施写入；旧 `attempt` 失效，旧执行者不得继续写入或提交结果。
 
 ## 无执行者
 
