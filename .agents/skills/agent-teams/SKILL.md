@@ -28,6 +28,7 @@ add-member
 create-task
 send-mailbox
 inspect-status
+submit-handoff
 reassign-task
 delete-team
 ```
@@ -42,8 +43,8 @@ delete-team
 | 分派版本 | 单调递增的 Task `attempt` |
 | 当前运行进度 | Task/Member status；仅供协调，必须重新核验 |
 | 换人 | 旧执行停止或隔离后 reassign，并递增 `attempt` |
-| 结果 | Handoff；核验后回写正式文档与 Evidence |
-| 生命周期结束 | 全部 Task 结算并完成回写后 delete Team |
+| 结果与结算 | `submit-handoff` 消费 Handoff；核验并回写后将当前 Task 合法转换为已结算 |
+| 生命周期结束 | `inspect-status` 证实全部必需 Task 合法结算后 delete Team |
 
 Team Captain 不因该映射获得 Developer、Reviewer 或 Tester 权限，也不得代替独立执行实例。
 
@@ -52,10 +53,10 @@ Team Captain 不因该映射获得 Developer、Reviewer 或 Tester 权限，也�
 ```yaml
 inputs:
   action:
-    type: enum(detect, create-team, add-member, create-task, send-mailbox, inspect-status, reassign-task, delete-team)
+    type: enum(detect, create-team, add-member, create-task, send-mailbox, inspect-status, submit-handoff, reassign-task, delete-team)
     required: true
     source: 调用方
-    validation: 必须是八个已定义动作之一
+    validation: 必须是九个已定义动作之一
     sensitive: false
   work_item:
     type: id-and-reference
@@ -91,7 +92,7 @@ inputs:
     type: runtime-reference
     required: false
     source: create-task 结果或当前已核验运行态
-    validation: send-mailbox/inspect-status/reassign-task 必需，且必须匹配 Issue、Role 和当前 attempt
+    validation: send-mailbox/inspect-status/submit-handoff/reassign-task 必需，且必须匹配 Issue、Role 和当前 attempt
     sensitive: false
   message:
     type: object
@@ -103,7 +104,7 @@ inputs:
     type: object
     required: false
     source: 当前执行者
-    validation: 任务结束、受阻或换人时必需；必须满足 Collaboration Policy 的 Handoff 字段
+    validation: submit-handoff 必需；必须满足 Collaboration Policy 的 Handoff 字段并绑定当前 task_ref 与 attempt
     sensitive: false
 ```
 
@@ -113,8 +114,9 @@ inputs:
 ## 能力探测与降级
 
 每次有副作用的动作前都先执行等价的 `detect`，通过当前运行时的能力发现机制验证以下能力是否真实暴露且
-当前可调用：Team 创建/删除、Member 管理、带 dependencies 与 `attempt` 的 Task 管理、Mailbox、状态读取和
-reassign。只使用探测结果返回的调用契约；不得枚举猜测的 Provider、命令或方法名。
+当前可调用：Team 创建/删除、Member 管理、带 dependencies 与 `attempt` 的 Task 管理、Mailbox、状态读取、
+reassign，以及消费 Handoff 并以可回读方式把当前 Task 转换为已结算状态。映射到具体插件的动作只有在运行时
+明确暴露对应能力及调用契约时才可执行；不得枚举猜测 Provider、工具、命令或方法名。
 
 - 能力完整时，`detect` 才返回 `PASS`；`CONFIGURED` 不代表后续动作成功。
 - 能力未暴露或未配置时返回 `NOT_CONFIGURED`，`changed_targets: []`，且不得尝试安装或启用插件。
@@ -152,18 +154,27 @@ reassign。只使用探测结果返回的调用契约；不得枚举猜测的 Pr
 
 换人不授权 Team Captain/Coordinator 实施写入。
 
-## Handoff、回写与清理
+## Handoff、结算与清理
 
-执行者完成、受阻或退出时返回 Collaboration Policy 定义的 Handoff。Team Captain 必须核验实际文件、Git、
-Provider 状态和 Evidence，确认 Handoff 的 Issue、Role、`attempt`、Base/Target SHA 与当前分派一致，然后：
+执行者完成、受阻或退出时返回 Collaboration Policy 定义的 Handoff。`submit-handoff` 是消费该 Handoff 并
+结算 Task 的明确写动作，必须按以下顺序执行：
 
-1. 把范围和状态写回 Work Item/Issue，把决定写回 Decision/ADR，把变更写入 Git，并把测试、Review、CI 和
-   Provider 结果写入对应 Evidence；Mailbox 只保留通知引用。
-2. 将 Task 标为运行时支持的等价结算状态；未知、迟到或不可验证结果保持 `BLOCKED`，不得当作完成。
-3. 仅当 Team 内全部 Task 都已结算、没有活跃 Member 写入、所有必需 Handoff 已核验且正式回写完成后，才
-   执行 `delete-team`。删除前再次读取状态；条件变化时返回 `BLOCKED`。
-4. 删除 Team 只清理运行态协调对象，不删除正式文档、Git、Evidence 或审计记录。删除失败返回 `FAIL` 或
-   `BLOCKED` 并保留引用供恢复；不得因此回滚已接受的正式结果。
+1. 读回 Task 与 Task Packet，确认 Task 尚未结算、未取消，Handoff 的 Issue、Role、Base SHA、`attempt` 均
+   匹配当前分派；旧 attempt、迟到结果或已失效分派返回 `BLOCKED`，只能保存为历史 Evidence。
+2. 核验 `target_sha` 或等价目标版本与当前实际 Git/正式版本一致，并满足 `done_when`；只有任务契约明确允许
+   无结果版本的 outcome 才可使用 `NONE`。核验 Handoff outcome 合法、Evidence 非空且可追溯到本次执行，
+   必需 Provider 状态、测试、Review 或其他 Gate Evidence 不得缺失、过期或绑定其他 SHA。
+3. 把范围和状态写回 Work Item/Issue，把决定写回 Decision/ADR，把变更写入 Git，并把测试、Review、CI 和
+   Provider 结果写入对应 Evidence；Mailbox 只保留通知引用。正式回写及其版本无法核验时不得结算。
+4. 仅允许把当前 attempt 的未结算 Task 转换为与已接受 Handoff outcome 对应的终态“已结算”；取消、旧
+   attempt、终态间改写或不受运行时契约支持的转换均非法。写后必须读回并核对 Task、attempt、outcome、
+   target SHA/版本和 Evidence 引用完全一致，才返回 `PASS`；未知或部分成功返回 `BLOCKED`/`FAIL`，不得盲重试。
+
+`delete-team` 前必须重新执行 `inspect-status`：以正式 Issue/Plan 与 Task Packet 确定全部必需 Task，逐一证实
+其当前 attempt 已通过上述合法转换结算、Handoff 与 target SHA/版本及 Evidence 仍有效，且没有活跃 Member
+写入或未结算/取消替代的必需 Task。只有该完整检查 `PASS` 后才可删除 Team；缺项、旧 attempt、状态未知或
+检查期间变化均返回 `BLOCKED`。删除只清理运行态协调对象，不删除正式文档、Git、Evidence 或审计记录；删除
+失败返回 `FAIL` 或 `BLOCKED` 并保留引用供恢复，不回滚已接受的正式结果。
 
 ## 输出与 Evidence
 
@@ -194,8 +205,8 @@ Evidence 至少记录能力探测结果、Team/Task 的脱敏引用、Issue、Ro
 - 允许读取当前 Work Item 的正式协作信息和本 Skill 创建的运行态对象；只允许修改这些运行态对象。
 - 不安装/启用插件，不修改 Workflow、Policy、Role、Template、代码或正式文档；正式回写由对应 Role 在其
   已授权范围内执行，本 Skill 只要求并核验回写。
-- 创建、分派、消息、reassign 和删除前必须解析精确 Team/Task/Member 与当前 `attempt`。相同 Task 的写动作
-  必须串行；不同 Task 仅在依赖满足且写入范围不重叠时并行。
+- 创建、分派、消息、`submit-handoff`、reassign 和删除前必须解析精确 Team/Task/Member 与当前 `attempt`。
+  相同 Task 的写动作必须串行；不同 Task 仅在依赖满足且写入范围不重叠时并行。
 - 重试前先读回状态。创建和删除仅在运行时明确支持且前后状态可核验时视为幂等；结果未知时不得盲目重试。
 - 删除 Team 和取消旧执行必须满足本 Skill 的明确前置条件；不得扩大到其他 Team、Work Item 或正式 Evidence。
 - 本 Skill 不授权 Push、Merge、发布、Production 或任何其他 Gate；相关动作仍遵守各自 Policy 与人工决定。
