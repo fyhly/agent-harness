@@ -15,9 +15,9 @@ side_effects: create 创建本地 Branch 和 Worktree；inspect 只读；cleanup
 ```text
 python3 .agents/skills/issue-worktree/scripts/worktree.py <create|inspect|cleanup> \
   --workspace-root <path> \
-  --work-item <REQ-NNN|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
-  --issue <ISSUE-NNN-lowercase-kebab-case-business-meaning> \
-  --service <lowercase-kebab-case>
+  --work-item <REQ-NNN|REQ-YYYYMMDD-slug|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
+  --issue <ISSUE-NNN-slug|ISSUE-YYYYMMDD-slug> \
+  --service <lowercase-kebab-case|workspace>
 ```
 
 ## 输入契约
@@ -40,26 +40,26 @@ inputs:
     type: string
     required: true
     source: Work Item
-    validation: ^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$
+    validation: 新 Requirement 接受 ^REQ-[0-9]{8}-<slug>$；旧 Requirement 与其他四类保持既有序号格式
     sensitive: false
   issue:
     type: string
     required: true
     source: Issue
-    validation: ^ISSUE-[0-9]{3,}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+    validation: 接受旧 ^ISSUE-[0-9]{3,}-<slug>$ 与新 ^ISSUE-[0-9]{8}-<slug>$
     sensitive: false
   service:
     type: string
     required: true
-    source: System Knowledge 与真实 Repo
-    validation: 小写 kebab-case，首字符为小写字母
+    source: System Knowledge 或 Workspace protocol
+    validation: 小写 kebab-case；保留值 workspace 表示外层 Workspace Repository
     sensitive: false
 ```
 
 固定解析结果为：
 
 ```text
-Repo:     repos/<service>/
+Repo:     repos/<service>/；service=workspace 时为 <workspace-root>/
 Worktree: worktrees/<work-item>/<issue>-<service>/
 Branch:   <type>/<issue-topic>
 ```
@@ -67,8 +67,9 @@ Branch:   <type>/<issue-topic>
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
 `MAINT → chore`。
 
-Work Item、完整 Issue ID 和 Service ID 只决定 Worktree 路径与归属。Branch 的 `issue-topic` 直接取自
-Issue ID 的语义后缀；Work Item ID、Issue 序号和 Service ID 不进入 Branch 名，也不接受重复主题输入。
+Work Item、完整 Issue ID 和目标 ID 只决定 Worktree 路径与归属。Branch 的 `issue-topic` 取 Issue ID
+去掉 `ISSUE-<序号|YYYYMMDD>-` 后的 slug；Work Item ID、Issue 序号/日期和目标 ID 不进入 Branch 名。
+`workspace` 复用同一安全协议管理外层 Workspace Repository，不再使用原生 Git Bootstrap 例外。
 
 ## 输出契约
 
@@ -89,9 +90,10 @@ details: 已解析的 Repo、Worktree、Branch、HEAD 与 clean 状态；不适�
 
 ## 安全契约
 
-- 只读取 `repos/<service>/` 和目标 Git 元数据；只创建或移除固定 Worktree、创建映射 Branch。
-- `repos/<service>/` 必须是具有真实 `.git/` 目录的独立、干净 Git 基准 Worktree；不得是 linked
-  worktree、Submodule 或符号链接。
+- 只读取目标 Repo（`repos/<service>/` 或 `service=workspace` 时的 Workspace 根）和 Git 元数据；只创建或
+  移除固定 Worktree、创建映射 Branch。
+- 目标 Repo 必须是具有真实 `.git/` 目录的独立、干净 Git 基准 Worktree；不得是 linked worktree、
+  Submodule 或符号链接。
 - `repos/`、`worktrees/`、Work Item 目录和目标路径解析后必须留在 Workspace 内；拒绝 `..`、
   绝对标识覆盖、路径碰撞和符号链接越界。
 - `create` 与 `cleanup` 幂等；同一 Work Item、同一 Service 的不同 Issue 使用独立 Branch 和路径。

@@ -26,7 +26,7 @@ Intake
 → Development ↔ Troubleshooting
 → Developer Self Review
 → LOCAL_READY
-→ Commit → Push → Draft PR → required CI → Review Loop → READY_TO_MERGE
+→ Local Commit SHA → Independent Review → Push → Draft PR → required CI → Formal Testing → READY_TO_MERGE
 → 人工 Merge 决定与已验证默认分支 Commit
 → Build Once → 同一 Artifact Digest
 → Daily → Staging → 本次 Production 人工批准

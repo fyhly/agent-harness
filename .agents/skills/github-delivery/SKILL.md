@@ -31,8 +31,10 @@ preflight
 → ready-to-merge
 ```
 
-调用方必须先用 [Git Delivery](../git-delivery/SKILL.md) 完成并检查 Commit 与 Push。该 Skill 不执行
-`git commit`、`git push`、`gh pr merge`、`gh pr ready` 或任何部署动作。
+调用方必须先用 [Git Delivery](../git-delivery/SKILL.md) 创建并检查本地 Commit SHA，由独立 Reviewer
+对该 SHA `APPROVED`，再用 Git Delivery Push 同一 SHA。随后本 Skill 才创建/检查 PR 和 required CI；
+`review-status` 仅核验 Provider 上同一 SHA 的 Review Gate，不能替代 Push 前 Independent Review。该 Skill
+不执行 `git commit`、`git push`、`gh pr merge`、`gh pr ready` 或任何部署动作。
 
 ## 输入契约
 
@@ -216,7 +218,8 @@ GraphQL 权限不足、响应字段缺失、游标异常、Head 在读取期间�
 无法完整读取时返回 `BLOCKED`；禁止只读第一页、忽略未解决线程，或仅凭 `reviewDecision` 推断完整
 Review 状态。
 
-`CHANGES_REQUESTED` 返回 `FAIL` 并进入 Development → Tests → Commit → Push → CI → Re-review。
+`CHANGES_REQUESTED` 返回 `FAIL` 并进入 Development → Local Verify → Commit → Independent Review；
+批准新 SHA 后再 Push → CI → Formal Testing，并重新核验 Provider Review Gate。
 
 ## `READY_TO_MERGE` 门禁
 

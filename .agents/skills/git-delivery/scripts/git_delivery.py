@@ -14,8 +14,10 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 
-WORK_ITEM_RE = re.compile(r"^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$")
-ISSUE_RE = re.compile(r"^ISSUE-[0-9]{3,}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+WORK_ITEM_RE = re.compile(
+    r"^(?:REQ-(?:[0-9]{3,}|[0-9]{8}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*)|(?:BUG|INC|DEBT|MAINT)-[0-9]{3,})$"
+)
+ISSUE_RE = re.compile(r"^ISSUE-(?:[0-9]{3,}|[0-9]{8})-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
@@ -283,7 +285,7 @@ def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str]:
                 "按架构基线创建 repos/ 与 worktrees/ 目录",
             )
 
-    repo = repos / args.service
+    repo = root if args.service == "workspace" else repos / args.service
     item_dir = worktrees / args.work_item
     target = item_dir / "{}-{}".format(args.issue, args.service)
     for path, location in ((repo, "repo_path"), (item_dir, "work_item_path"), (target, "worktree_path")):

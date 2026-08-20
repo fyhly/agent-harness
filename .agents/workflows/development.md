@@ -9,8 +9,9 @@
 - 已通过 Development Ready 的 [Issue](../templates/issue.md) 和
   [Plan](../templates/plan.md)；
 - 父 Work Item 的验收标准、决策和适用 ADR；
-- 目标 Service 的真实 [`repos/<service>/`](../../repos/README.md) 基准；
-- Work Item 类型、ID、含语义后缀的 Issue ID 和目标 Service，用于确定 Branch 与 Issue Worktree；
+- 目标 Service 的真实 [`repos/<service>/`](../../repos/README.md) 基准，或 Workspace protocol 目标根；
+- Work Item 类型、ID、含语义后缀的 Issue ID 和目标 ID（Service 或保留值 `workspace`），用于确定 Branch
+  与 Issue Worktree；
 - 现有代码、测试、构建方式和 [Delivery Safety](../policies/delivery-safety.md)。
 
 ## 流程
@@ -29,8 +30,13 @@
 7. 再次 `inspect`，记录路径、Branch、HEAD、工作区状态和变更摘要；执行开发者自审，检查范围、
    错误处理、迁移、回滚、文档和敏感信息。
 8. 本地检查与开发者自审通过后，将验证命令、退出状态、必要输出、自审结果和剩余风险写回对应
-   Issue/Plan 与父 Work Item，并产生 `LOCAL_READY`；独立
-   [Review](review.md)、PR 和 CI 属于后续 Git 交付阶段，不作为 `LOCAL_READY` 前置。
+   Issue/Plan 与父 Work Item，并产生 `LOCAL_READY`。
+9. Developer 精确暂存；目标 Base 为 `master` 时先运行 master path guard，再用 Git Delivery 创建本地
+   Commit SHA 并交给 Independent Reviewer。Review `APPROVED` 前不 Push、不触发 required CI 或 Formal
+   Testing；通过后才 Push 同一 SHA 并进入这些后续 Gate。
+
+Main Agent 只编排、分派和检查 Gate，不执行代码、协议、模板或测试等实现写入；没有独立 Developer 时
+返回 `BLOCKED`，不得静默代做。
 
 ## 输出
 

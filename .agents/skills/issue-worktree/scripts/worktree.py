@@ -13,8 +13,10 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 
-WORK_ITEM_RE = re.compile(r"^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$")
-ISSUE_RE = re.compile(r"^ISSUE-[0-9]{3,}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+WORK_ITEM_RE = re.compile(
+    r"^(?:REQ-(?:[0-9]{3,}|[0-9]{8}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*)|(?:BUG|INC|DEBT|MAINT)-[0-9]{3,})$"
+)
+ISSUE_RE = re.compile(r"^ISSUE-(?:[0-9]{3,}|[0-9]{8})-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 BRANCH_TYPES = {
     "REQ": "feature",
@@ -205,7 +207,7 @@ def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str]:
 
     item_dir = worktrees / args.work_item
     target = item_dir / "{}-{}".format(args.issue, args.service)
-    repo = repos / args.service
+    repo = root if args.service == "workspace" else repos / args.service
     for path, location in ((item_dir, "work_item_path"), (target, "worktree_path"), (repo, "repo_path")):
         safe_path(root, path, location)
         reject_symlink(path, location)

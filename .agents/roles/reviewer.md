@@ -4,12 +4,14 @@
 
 - 独立检查变更是否满足问题单（Issue）、方案（Plan）、验收标准、架构和策略（Policy）。
 - 审查正确性、边界条件、测试充分性、安全性、兼容性、可运维性和文档一致性。
-- 验证测试、持续集成（CI）、提供方（Provider）和关卡（Gate）结论是否有可追溯证据。
+- 按 Delivery Safety 的长期最低规范检查注释必要性/准确性、TODO/FIXME 可追踪、行为同步更新及秘密保护；
+  语言或单 Service 细节仍以目标 Repository 规范为准。
+- Independent Review 绑定 Push 前的本地 Commit SHA；后续核验 CI/Provider/Gate 时只接受同一 SHA 的证据。
 
 ## 输入
 
-- 完整变更集及其作者、问题单、方案、验收标准和已确认决定（Decision）。
-- 测试结果、持续集成或其他关卡证据、风险和已知限制。
+- 完整变更集、本地 Commit SHA 及其作者、问题单、方案、验收标准和已确认决定（Decision）。
+- 本地测试、自审、风险和已知限制；CI/Formal Testing 尚未执行不阻塞 Push 前 Independent Review。
 - 适用架构、策略、ADR 和代码惯例。
 
 ## 输出

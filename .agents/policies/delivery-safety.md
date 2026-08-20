@@ -10,7 +10,10 @@
 - 外层 Workspace 不把 `repos/<service>/` 或 `worktrees/...` 登记为 Submodule、Gitlink 或普通文件；
 - 开发隔离单位固定为 `Issue → Plan → Branch → Worktree → PR`；
 - 实际开发仅位于 `worktrees/<work-item-id>/<issue-id>-<service>/`；
-- 一个 Work Item、同一 Service 可以有多个独立 Issue 和 Worktree；
+- 一个 Work Item、同一 Service 可以有多个独立 Issue 和 Worktree；Workspace protocol 目标使用保留的
+  `workspace` ID 复用同一 Skill，不允许原生 Git Bootstrap 例外；
+- 目标 Base 为 `master` 时，Commit 前必须通过 Git Delivery 的 executable master path guard：目标 Index
+  只允许 `work/README.md` 和五类目录 README；业务分支允许跟踪 Work Item 实例；
 - 禁止直接修改默认分支，禁止 Force Push，禁止跨 Issue 混入无关修改。
 
 ## Worktree 安全
@@ -31,21 +34,24 @@
 - 测试必须随行为变更更新，不得删除、Skip、弱化断言、吞异常或增加不合理 Timeout 来制造绿灯；
 - Bug 和 Incident 的永久修复必须有回归测试；
 - 数据或配置变更必须有迁移、兼容和回滚方案；
+- 注释最低要求：公共契约使用语言/框架标准文档注释；复杂或反直觉规则说明“为什么”；TODO/FIXME 关联
+  Issue 或明确清理条件；行为变化同步更新相关注释；禁止无价值复述、注释掉的废弃代码和秘密；
 - 失败时进入 [Troubleshooting Workflow](../workflows/troubleshooting.md)，一次只验证一个主要假设。
 
 ## Review 与交付
 
-- `LOCAL_READY` 只依赖本地能力，要求 Worktree 关联、本地测试和开发者自审有真实证据；PR、CI 和
-  独立 Reviewer 属于后续交付，不作为本地状态前置；
-- Commit 必须限定已确认范围；Push 前后核对精确 Remote、Branch 和 SHA，禁止 Force Push、隐式
-  Fork、覆盖历史或向默认分支直接 Push；
+- `LOCAL_READY` 只依赖 Worktree 关联、本地验证和开发者自审的真实证据；PR、CI、Independent Review 与
+  Formal Testing 都不是该本地状态的前置；
+- 顺序固定为：本地验证与 Self Review → 限定范围的本地 Commit SHA → 针对该 SHA 的 Independent Review
+  → 非 Force Push → Draft PR → 当前 SHA 的 required CI 与 Formal Testing；
+- Push 前后核对精确 Remote、Branch 和 SHA，禁止 Force Push、隐式 Fork、覆盖历史或向默认分支直接 Push；
 - PR 默认创建为 Draft，并关联精确 Issue、Head、Base 和 SHA；已有匹配 PR 时检查复用，不重复创建；
 - required CI 必须来自当前 PR Head SHA 的真实 Provider 结果；失败进入 Troubleshooting 修复循环，
   pending、未知、空结果或旧 SHA 结果均不得当作 `PASS`；
-- 实现者先自审，再由独立 Reviewer 审阅；`CHANGES_REQUESTED` 修复后必须重新测试、Commit、Push、
-  CI 和 Re-review；旧 SHA 的批准立即失效；
+- Independent Review、CI 或 Formal Testing 导致实现变化时，返回 Developer 重新本地验证、Commit 和
+  Independent Review；新 SHA 使旧 Review、CI 与 Testing Evidence 失效；
 - Review、测试或 CI 的阻塞性结果未解决前不得推进；只有本地 SHA = 远端 SHA = PR Head SHA、
-  required CI `PASS`、独立 Review `APPROVED` 且无阻塞项时才可标记 `READY_TO_MERGE`；
+  required CI `PASS`、独立 Review `APPROVED`、Formal Testing `PASS` 且无阻塞项时才可标记 `READY_TO_MERGE`；
 - 外部 Provider 状态遵循 [Provider Status](provider-status.md)，未配置不得声称 Push、PR、CI、
   Deploy 或 Observability 已成功；
 - `READY_TO_MERGE` 不代表 Merge 批准；Merge、自动合并、Production Approval 和其他明确的人类

@@ -15,35 +15,28 @@
 
 ## 流程
 
-1. 复核 `LOCAL_READY` 的范围、Plan、分层测试和开发者自审证据；缺失时返回 Development。
-2. 按授权在精确 Issue Worktree 调用 [Git Delivery](../skills/git-delivery/SKILL.md)，依次完成
-   Commit、检查和非 Force Push；记录本地与远端 Head SHA 一致的证据。
-3. 调用 [GitHub Delivery](../skills/github-delivery/SKILL.md) 做 `preflight`，再创建或检查唯一的
-   Draft PR；PR 必须关联精确 Repository、Issue、Head、Base 和当前 SHA。
-4. 获取本次 PR Head SHA 的真实 required CI。CI 失败时固定进入：
+1. 复核 `LOCAL_READY` 的范围、Plan、本地验证、开发者自审和本地 Commit SHA；缺失时返回 Development。
+2. Push 前由独立 Reviewer 阅读父级目标、Plan、该 SHA 的完整 diff 和验证证据，检查正确性、边界、
+   回归风险、测试、注释、迁移/回滚和 [Delivery Safety](../policies/delivery-safety.md)。
+3. 每条问题记录位置、证据、影响和必需修复。`CHANGES_REQUESTED` 固定进入：
 
    ```text
-   Evidence → Reproduce → Root Cause → Fix → Local Verify → Push → CI Again
+   Fix → Local Verify → Commit → Independent Review
    ```
 
-   修复必须走 [Troubleshooting](troubleshooting.md) 与 Development，本地验证后通过 Git Delivery
-   Commit 和 Push；新 Push 使旧 CI/Review 证据失效。
-5. required CI 通过后，独立 Reviewer 阅读父级目标、Plan、完整 diff 和验证证据，检查正确性、边界、
-   回归风险、测试、迁移/回滚和 [Delivery Safety](../policies/delivery-safety.md)。
-6. 每条问题记录位置、证据、影响和必需修复。`CHANGES_REQUESTED` 固定进入：
-
-   ```text
-   Fix → Tests → Commit → Push → CI → Re-review
-   ```
-
-   独立 Reviewer 必须复审当前 SHA，不得以旧批准、普通 Comment 或实现者再次自审替代。
-7. 聚合检查远端 SHA、PR、required CI、独立 Review 和未解决阻塞项；全部针对同一 SHA 且通过后，
-   输出 `READY_TO_MERGE`。
+   Reviewer 必须复审新 SHA，不得以旧批准、普通 Comment 或实现者再次自审替代。
+4. `APPROVED` 后调用 [Git Delivery](../skills/git-delivery/SKILL.md) 非 Force Push 同一 SHA；再调用
+   [GitHub Delivery](../skills/github-delivery/SKILL.md) 做 `preflight` 并创建或检查唯一 Draft PR。
+5. 获取当前 PR Head SHA 的 required CI，并执行 Formal Testing。任一失败进入 Troubleshooting 与
+   Development；修复后重新 Local Verify → Commit → Independent Review → Push，新 SHA 使旧 Review、
+   CI 与 Testing Evidence 失效。
+6. 聚合检查本地/远端/PR SHA、required CI、Independent Review、Formal Testing 和未解决阻塞项；全部
+   针对同一 SHA 且通过后输出 `READY_TO_MERGE`。
 
 ## 输出
 
 - 自审清单和独立 Review 结论；
-- Commit、Push、Draft PR、required CI、Review 与 Head SHA 关联证据；
+- Commit、Independent Review、Push、Draft PR、required CI、Formal Testing 与 Head SHA 关联证据；
 - 审阅问题、位置、影响、修复、测试、CI 与复审状态；
 - `READY_TO_MERGE`、`CHANGES_REQUESTED`、`FAIL` 或 `BLOCKED`，不输出无证据批准。
 
@@ -51,8 +44,8 @@
 
 - Reviewer 应独立于实现工作；不可用时明确 `BLOCKED`，不以第二次自审冒充；
 - 所有阻塞性审阅问题修复并重新验证后才能批准；
-- `READY_TO_MERGE` 要求本地 Commit SHA = 远端 Head SHA = PR Head SHA、PR 关联正确、required CI
-  `PASS`、独立 Review `APPROVED` 且无未解决阻塞项；
+- `READY_TO_MERGE` 要求本地 Commit SHA = 远端 Head SHA = PR Head SHA、PR 关联正确、required CI 与
+  Formal Testing `PASS`、Independent Review `APPROVED` 且无未解决阻塞项；
 - `READY_TO_MERGE` 只是 Gate 结果，不代表 Merge 批准；Agent 不执行 Merge、自动合并或 Force Push；
 - Review 发现重大产品/架构决策时遵循 [Human Decision](../policies/human-decision.md)；
 - PR/CI 等外部结果遵循 [Provider Status](../policies/provider-status.md)。

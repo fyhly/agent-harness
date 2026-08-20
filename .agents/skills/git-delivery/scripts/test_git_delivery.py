@@ -36,6 +36,14 @@ class GitDeliveryTest(unittest.TestCase):
         self.remote = self.base / "origin.git"
         self.repo.mkdir(parents=True)
         self.target.parent.mkdir(parents=True)
+        self.git(self.workspace, "init")
+        self.git(self.workspace, "config", "user.email", "local-test@example.invalid")
+        self.git(self.workspace, "config", "user.name", "Local Test")
+        (self.workspace / ".gitignore").write_text("/repos/*\n/worktrees/*\n", encoding="utf-8")
+        (self.workspace / "README.md").write_text("workspace\n", encoding="utf-8")
+        self.git(self.workspace, "add", ".gitignore", "README.md")
+        self.git(self.workspace, "commit", "-m", "workspace initial")
+        self.git(self.workspace, "branch", "-M", "master")
         self.git(self.repo, "init")
         self.git(self.repo, "config", "user.email", "local-test@example.invalid")
         self.git(self.repo, "config", "user.name", "Local Test")
@@ -524,6 +532,26 @@ done
                 inspected = self.invoke("inspect", work_item=work_item, issue=issue)
                 self.assertEqual(inspected["status"], "PASS")
                 self.assertEqual(inspected["details"]["branch"], branch)
+
+    def test_date_requirement_workspace_protocol_commit(self) -> None:
+        work_item = "REQ-20260820-simplify-workflow"
+        issue = "ISSUE-20260820-update-git-rules"
+        branch = "feature/update-git-rules"
+        target = self.workspace / "worktrees" / work_item / "{}-workspace".format(issue)
+        target.parent.mkdir()
+        self.git(self.workspace, "worktree", "add", "-b", branch, str(target), "HEAD")
+        (target / "change.txt").write_text("ready\n", encoding="utf-8")
+        self.git(target, "add", "change.txt")
+        committed = self.invoke(
+            "commit",
+            message="docs: update git rules",
+            work_item=work_item,
+            issue=issue,
+            service="workspace",
+        )
+        self.assertEqual(committed["status"], "PASS")
+        self.assertTrue(Path(committed["details"]["repo"]).samefile(self.workspace))
+        self.assertEqual(committed["details"]["branch"], branch)
 
     def test_active_merge_state_is_blocked_before_commit(self) -> None:
         (self.target / "branch-only.txt").write_text("branch\n", encoding="utf-8")

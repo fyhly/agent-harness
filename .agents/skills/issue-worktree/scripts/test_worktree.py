@@ -31,6 +31,14 @@ class WorktreeSkillTest(unittest.TestCase):
         self.repo = self.workspace / "repos" / "tiny-service"
         self.repo.mkdir(parents=True)
         (self.workspace / "worktrees").mkdir()
+        self.git(self.workspace, "init")
+        self.git(self.workspace, "config", "user.email", "local-test@example.invalid")
+        self.git(self.workspace, "config", "user.name", "Local Test")
+        (self.workspace / ".gitignore").write_text("/repos/*\n/worktrees/*\n", encoding="utf-8")
+        (self.workspace / "README.md").write_text("workspace\n", encoding="utf-8")
+        self.git(self.workspace, "add", ".gitignore", "README.md")
+        self.git(self.workspace, "commit", "-m", "workspace initial")
+        self.git(self.workspace, "branch", "-M", "master")
         self.git(self.repo, "init")
         self.git(self.repo, "config", "user.email", "local-test@example.invalid")
         self.git(self.repo, "config", "user.name", "Local Test")
@@ -247,6 +255,16 @@ class WorktreeSkillTest(unittest.TestCase):
                 self.assertEqual(created["status"], "PASS")
                 self.assertEqual(created["details"]["branch"], expected)
                 self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "PASS")
+
+    def test_date_requirement_workspace_protocol_target(self) -> None:
+        work_item = "REQ-20260820-simplify-workflow"
+        issue = "ISSUE-20260820-update-git-rules"
+        created = self.invoke("create", work_item=work_item, issue=issue, service="workspace")
+        self.assertEqual(created["status"], "PASS")
+        self.assertEqual(created["details"]["repo"], str(self.workspace.resolve()))
+        self.assertEqual(created["details"]["branch"], "feature/update-git-rules")
+        self.assertEqual(self.invoke("inspect", work_item=work_item, issue=issue, service="workspace")["status"], "PASS")
+        self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue, service="workspace")["status"], "PASS")
 
     def test_missing_git_is_not_configured(self) -> None:
         env = os.environ.copy()

@@ -10,17 +10,18 @@ side_effects: inspect 只读；commit 创建一个本地 Commit；push 设置匹
 
 # Git Delivery
 
-在 `LOCAL_READY` 之后，用本 Skill 完成本地 Git Commit 和确定性 Branch Push。它不创建 PR / MR、
-不查询 CI，也不代表交付完成或 `READY_TO_MERGE`。
+在 `LOCAL_READY` 之后，先用本 Skill 创建本地 Commit SHA；该 SHA 通过 Independent Review 后才执行
+确定性 Branch Push，再进入 required CI 与 Formal Testing。它不创建 PR / MR、不查询 CI，也不代表
+交付完成或 `READY_TO_MERGE`。
 
 ## 调用
 
 ```text
 python3 .agents/skills/git-delivery/scripts/git_delivery.py <inspect|commit|push> \
   --workspace-root <path> \
-  --work-item <REQ-NNN|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
-  --issue <ISSUE-NNN-lowercase-kebab-case-business-meaning> \
-  --service <lowercase-kebab-case> \
+  --work-item <REQ-NNN|REQ-YYYYMMDD-slug|BUG-NNN|INC-NNN|DEBT-NNN|MAINT-NNN> \
+  --issue <ISSUE-NNN-slug|ISSUE-YYYYMMDD-slug> \
+  --service <lowercase-kebab-case|workspace> \
   [--message <commit-message>] \
   [--remote <remote-name>]
 ```
@@ -47,19 +48,19 @@ inputs:
     type: string
     required: true
     source: Work Item
-    validation: ^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$
+    validation: 新 Requirement 接受 ^REQ-[0-9]{8}-<slug>$；旧 Requirement 与其他四类保持既有序号格式
     sensitive: false
   issue:
     type: string
     required: true
     source: Issue
-    validation: ^ISSUE-[0-9]{3,}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$
+    validation: 接受旧 ^ISSUE-[0-9]{3,}-<slug>$ 与新 ^ISSUE-[0-9]{8}-<slug>$
     sensitive: false
   service:
     type: string
     required: true
-    source: System Knowledge 与真实 Repo
-    validation: 小写 kebab-case，首字符为小写字母
+    source: System Knowledge 或 Workspace protocol
+    validation: 小写 kebab-case；保留值 workspace 表示外层 Workspace Repository
     sensitive: false
   message:
     type: string
@@ -78,16 +79,14 @@ inputs:
 固定解析结果为：
 
 ```text
-Repo:     repos/<service>/
+Repo:     repos/<service>/；service=workspace 时为 <workspace-root>/
 Worktree: worktrees/<work-item>/<issue>-<service>/
 Branch:   <type>/<issue-topic>
 ```
 
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
-`MAINT → chore`。
-
-Branch 的 `issue-topic` 直接取自 Issue ID 的语义后缀。Work Item ID、Issue 序号和 Service ID 不进入
-Branch 名；Git Delivery 不接受第二份主题输入，因此不能在交付阶段改名。
+`MAINT → chore`。`issue-topic` 取 Issue ID 去掉 `ISSUE-<序号|YYYYMMDD>-` 后的 slug；日期/序号和目标
+ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再保留 Bootstrap 原生 Git 例外。
 
 ## 动作契约
 
@@ -107,6 +106,19 @@ Branch 名；Git Delivery 不接受第二份主题输入，因此不能在交付
 填写 `changed_targets`；后置状态不完整时不得盲目重试或声称未产生副作用。
 
 所有动作都先验证 Repo 基准 clean、Repo / Worktree / Branch / Git Worktree 登记关系一致。
+
+## Master path guard
+
+目标 Base 为 `master` 时，在 Commit 前执行：
+
+```text
+python3 .agents/skills/git-delivery/scripts/master_path_guard.py \
+  --repository-root <issue-worktree> --target-branch master
+```
+
+Guard 检查当前 Index 的 tracked/staged 目标树；只允许 `work/README.md` 以及 requirements、bugs、incidents、
+tech-debt、maintenance 五类目录的 `README.md`，其他 `work/` 路径返回 `BLOCKED`。非 `master` 目标直接
+`PASS`，所以业务分支仍可跟踪真实 Work Item。目标 Base 未知时必须先确认，不得跳过 Guard 并声称安全。
 
 ## 输出契约
 
@@ -168,6 +180,7 @@ Review 和后续 Gate。
 
 ```text
 python3 .agents/skills/git-delivery/scripts/test_git_delivery.py
+python3 .agents/skills/git-delivery/scripts/test_master_path_guard.py
 ```
 
 验收仅在系统临时目录创建 disposable Repo、真实 linked Worktree 和本地 bare Remote；不写入实际
