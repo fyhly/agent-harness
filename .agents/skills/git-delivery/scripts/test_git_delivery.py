@@ -675,10 +675,15 @@ exec "$REAL_GIT" "$@"
         self.assertTrue(all("status=FAIL" in item["reference"] and "ref_count=0" in item["reference"] for item in remote_evidence))
         self.assertTrue(all("output=" not in item["reference"] for item in remote_evidence))
 
-    def test_ssh_and_scp_username_is_part_of_target_identity(self) -> None:
-        self.assertEqual(
-            delivery.canonical_remote_target("example.invalid:team/repo.git"),
-            "ssh://example.invalid/team/repo.git",
+    def test_scp_path_semantics_and_username_are_part_of_target_identity(self) -> None:
+        relative = delivery.canonical_remote_target("alice@EXAMPLE.invalid:team/repo.git")
+        absolute = delivery.canonical_remote_target("alice@EXAMPLE.invalid:/team/repo.git")
+        self.assertEqual(relative, "alice@example.invalid:team/repo.git")
+        self.assertEqual(absolute, "alice@example.invalid:/team/repo.git")
+        self.assertNotEqual(relative, absolute)
+        self.assertNotEqual(
+            delivery.remote_target_fingerprint(relative),
+            delivery.remote_target_fingerprint(absolute),
         )
         self.assertNotEqual(
             delivery.remote_target_fingerprint("ssh://alice@example.invalid/team/repo.git"),
@@ -688,6 +693,43 @@ exec "$REAL_GIT" "$@"
             delivery.remote_target_fingerprint("alice@example.invalid:team/repo.git"),
             delivery.remote_target_fingerprint("bob@example.invalid:team/repo.git"),
         )
+
+    def test_isolated_transport_preserves_scp_relative_execution_path(self) -> None:
+        wrapper_dir = self.base / "ssh-wrapper"
+        wrapper_dir.mkdir()
+        arguments = wrapper_dir / "arguments"
+        wrapper = wrapper_dir / "ssh"
+        wrapper.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$SSH_ARGUMENTS\"\nexit 1\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")),
+                "GIT_SSH_VARIANT": "ssh",
+                "SSH_ARGUMENTS": str(arguments),
+            }
+        )
+        previous = os.environ.copy()
+        try:
+            os.environ.clear()
+            os.environ.update(env)
+            result = delivery.run_git(
+                self.target,
+                "ls-remote",
+                delivery.canonical_remote_target("EXAMPLE.invalid:team/repo.git"),
+                remote_action=True,
+                isolated_transport=True,
+            )
+        finally:
+            os.environ.clear()
+            os.environ.update(previous)
+        self.assertNotEqual(result.returncode, 0)
+        execution_arguments = arguments.read_text(encoding="utf-8")
+        self.assertIn("git-upload-pack 'team/repo.git'", execution_arguments)
+        self.assertNotIn("git-upload-pack '/team/repo.git'", execution_arguments)
 
     def test_provider_managed_ref_change_is_recorded_without_false_failure(self) -> None:
         hook = self.remote / "hooks" / "post-receive"

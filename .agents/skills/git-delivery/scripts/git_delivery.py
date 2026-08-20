@@ -145,7 +145,7 @@ def canonical_remote_target(remote_target: str, cwd: Optional[Path] = None) -> s
         if scp.group("identity") and "%" in scp.group("identity"):
             raise DeliveryError("BLOCKED", "remote.target", "scp-like percent-encoded userinfo 可能包含凭据", "SSH/scp 仅允许未转义 username 且不得包含 password")
         identity = "{}@".format(scp.group("identity")) if scp.group("identity") else ""
-        return "ssh://{}{}{}".format(identity, scp.group("host").lower(), "/" + scp.group("path").lstrip("/"))
+        return "{}{}:{}".format(identity, scp.group("host").lower(), scp.group("path"))
     if scheme:
         if scheme not in {"ssh", "http", "https"}:
             raise DeliveryError("BLOCKED", "remote.target", "Remote Target transport 不受支持：{}".format(scheme), "仅使用本地/file、scp-like/ssh、http 或 https transport")
