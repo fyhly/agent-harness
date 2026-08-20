@@ -20,6 +20,8 @@ Service Deployment Runbook。项目接入只发生在从已验证 `master` 创�
 1. 判断请求是只读任务、Repository 接入还是实施任务，并按下方“目录路由”定位正式来源；不要预读全部目录。
 2. 固定目录先读下方路由表链接的索引；动态 Work Item、Service 或 Worktree 先读最近的父级索引，再读
    目标内实际存在的 scoped `AGENTS.md`、README 或构建入口。随后只加载与当前类型、阶段和目标有关的文件。
+   任何实施任务在 Intake 前必须通过 [Policy 索引](.agents/policies/README.md) 完整读取
+   [Human Decision](.agents/policies/human-decision.md)；`AGENTS.md` 只负责路由，规则正文以 Policy 为准。
 3. 检查用户是否引用了现有 Work Item；能够唯一对应时续接该对象，不能唯一对应时不得猜测或重复创建。
 4. 在产生副作用前确认精确目标、允许范围、当前 Git 状态、Provider 状态和必要人工决定。
 5. 父 Agent 可以自主决定是否以及如何使用内置 Subagent、Claude Code、Qoder CLI 来提高效率、覆盖面和
