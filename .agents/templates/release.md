@@ -2,7 +2,7 @@
 
 ## 元数据
 
-- Release ID：`<标识>`
+- Release ID：`REL-<YYYYMMDD>-<小写 kebab-case slug>`
 - 父工作项：`<相对链接>`
 - 状态：`<BLOCKED|RELEASED|ROLLED_BACK|FAIL>`
 - 负责人：`<负责人>`
