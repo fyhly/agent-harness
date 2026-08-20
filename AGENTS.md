@@ -5,10 +5,10 @@
 本 Workspace 按长期运行规则处理任务。协议框架就绪不代表任何真实 Service、Provider、PR、环境 Gate
 或 Release 已成功；这些状态必须在每次任务中用当前 Evidence 验证。
 
-`master` 只维护通用 Agent Harness，`docs/system/services.yaml` 必须保持 `services: {}`，且不得包含具体
-Service Deployment Runbook。项目接入只发生在从已验证 `master` 创建的 `feature/<business-id>` 业务分支，
-`business-id` 使用小写 kebab-case。通用规则通过单独的 `master` 基线分支交付，再由各业务分支合入；
-不得把业务分支整体合回 `master`。
+`master` 只维护通用 Agent Harness 规范，不跟踪真实 Work Item；`docs/system/services.yaml` 必须保持
+`services: {}`，且不得包含具体 Service Deployment Runbook。项目接入和业务 Work Item 只在从已验证
+`master` 创建的 `feature/<business-id>` 业务分支跟踪，`business-id` 使用小写 kebab-case。通用规则通过
+单独的 `master` 基线分支交付，再由各业务分支持续合入；不得把业务分支整体合回 `master`。
 
 始终从包含本文件的 Agent Harness Git 根目录启动 Codex。不要把 `repos/<service>/` 或
 `worktrees/...` 单独作为 Codex 项目根；否则外层指令不一定进入当前 Instruction Chain。
@@ -80,7 +80,8 @@ Intake
 → RELEASED | ROLLED_BACK | FAIL | BLOCKED
 ```
 
-只执行请求实际需要且前置 Gate 已满足的阶段。没有发布范围时不创建 Release；没有真实请求与证据时不创建
+只执行请求实际需要且前置 Gate 已满足的阶段。没有发布范围时不创建 Release 记录；新日期型 Requirement
+同时不创建 `release/`，其他类型及旧 Requirement 按分类契约保留空 `release/`。没有真实请求与证据时不创建
 示例或占位 Work Item。未知事实写 `UNKNOWN`，未配置能力写 `NOT_CONFIGURED`，需要用户决定时返回
 `ASK_HUMAN` 且受影响流程保持 `BLOCKED`。
 
@@ -119,15 +120,15 @@ Intake
 | 路径 | 保存什么 | 何时读取 | 写入边界 |
 | --- | --- | --- | --- |
 | [`work/`](work/README.md) | 真实 Work Item 及其 Issue、Plan、Decision、状态和 Release Evidence | 用户引用现有 Work Item，或实施任务完成 Intake 后 | 只创建真实实例；类型只能是 Requirement、Bug、Incident、Tech Debt、Maintenance，子产物必须属于父项 |
-| [`work/requirements/`](work/requirements/README.md) | 新增或改变用户、业务能力的 Work Item | Intake 唯一归类为 Requirement 时 | 使用 `REQ-*` 结构；普通缺陷、事故、行为不变的债务或维护不得写入 |
+| [`work/requirements/`](work/requirements/README.md) | 新增或改变用户、业务能力的 Work Item | Intake 唯一归类为 Requirement 时 | 仅新 `REQ-<YYYYMMDD>-<slug>` 渐进创建、从对象 Markdown 读取状态且不创建 `status.yaml`；旧 `REQ-<SEQUENCE>` 保留原结构并读取既有 `status.yaml` |
 | [`work/bugs/`](work/bugs/README.md) | 已有行为偏离明确预期的普通缺陷 | Intake 唯一归类为 Bug，且不存在需要优先止血的线上影响时 | 使用 `BUG-*` 结构；复现、根因和回归 Evidence 不得猜测 |
 | [`work/incidents/`](work/incidents/README.md) | 线上中断、降级和优先恢复稳定性的事故 | 存在当前生产影响、止血、恢复或事故复盘任务时 | 使用 `INC-*` 结构；先恢复再根因和永久修复，Production 动作仍受人工决策约束 |
 | [`work/tech-debt/`](work/tech-debt/README.md) | 保持约定外部行为的结构性复杂度、成本或风险 | Intake 唯一归类为 Tech Debt 时 | 使用 `DEBT-*` 结构；必须记录行为基线和可衡量改善，不能夹带新业务能力 |
 | [`work/maintenance/`](work/maintenance/README.md) | 依赖、Runtime、配置、证书和例行工程维护 | Intake 唯一归类为 Maintenance 时 | 使用 `MAINT-*` 结构；若改变业务能力转 Requirement，若已有线上影响转 Incident |
-| `work/<type>/<work-item-id>/` | 一个真实 Work Item 的主记录、分析/调查、决定和 `status.yaml` | 续接该 Work Item，或完成 Intake 后创建并推进它时；先读对应类型 README，再读 `status.yaml` 与主记录 | 必须符合类型必需结构；`status.yaml` 是当前生命周期状态的唯一正式来源 |
-| `work/<type>/<work-item-id>/issues/` | 归属于父 Work Item 的独立、可测试、可审阅执行边界 | Planning、Development 或 Review 需要确认 Issue 范围与依赖时 | 只保存真实 Issue；禁止孤立 Issue 和顶层/全局 `issues/` |
-| `work/<type>/<work-item-id>/plans/` | Issue 的技术方案、测试、迁移、回滚和完成定义 | Development Ready 检查和开始实现前 | 除允许的总览外，每个 Plan 必须与同名 Issue 一一对应；禁止全局 `plans/` |
-| `work/<type>/<work-item-id>/release/` | Artifact、环境 Gate、人工批准和发布 Evidence | 有真实发布范围并进入 Promotion/Release 时 | 类型契约要求的空目录照常建立；无真实发布范围不创建 Release 文件/实例，禁止全局 `release/` 或 `releases/` |
+| `work/<type>/<work-item-id>/` | 一个真实 Work Item 的主记录、分析/调查、决定和子产物 | 续接该 Work Item，或完成 Intake 后创建并推进它时；先读对应类型 README，再读该类型指定的状态来源与主记录 | 仅新日期型 Requirement 渐进创建且不使用 `status.yaml`；其他四类及旧 Requirement 保留分类必需结构和 `status.yaml` |
+| `work/<type>/<work-item-id>/issues/` | 归属于父 Work Item 的独立、可测试、可审阅执行边界 | Planning、Development 或 Review 需要确认 Issue 范围与依赖时 | 新日期型 Requirement Issue 根级保存但逻辑归属一个 Milestone；旧 Requirement 与其他类型按兼容/分类契约；禁止孤立或全局 Issue |
+| `work/<type>/<work-item-id>/plans/` | Issue 的技术方案、测试、迁移、回滚和完成定义 | Development Ready 检查和开始实现前 | 新日期型 Requirement Plan 根级保存并复用 Issue ID；旧 Requirement 与其他类型按兼容/分类契约；禁止全局 Plan |
+| `work/<type>/<work-item-id>/release/` | Artifact、环境 Gate、人工批准和发布 Evidence | 有真实发布范围并进入 Promotion/Release 时 | 新日期型 Requirement 按需创建目录和记录；其他四类及旧 Requirement 保留分类必需的空目录，但无真实范围不创建记录；禁止全局 `release/` 或 `releases/` |
 | [`repos/`](repos/README.md) | `services.yaml` 中各 Service 的独立 Git Repository 本地基准视图 | Repository 接入，以及查证真实代码、测试、配置、调用关系和影响范围时 | 只通过 Repository Onboarding 按配置同步；不直接开发、不临时 Clone、不猜职责 |
 | `repos/<service>/` | 一个 Service 的真实代码、测试、配置及独立 Git 历史 | 影响分析、Planning 或为该 Service 创建 Worktree 前；读取其中实际存在的 scoped `AGENTS.md`、README 和构建入口 | 作为只读基准，不实施 Work Item 变更；发现意外修改立即停止并报告 |
 | `repos/<service>/docs/` | 单个 Service 自己维护的内部知识 | 当前任务涉及该 Service 的行为、接口、数据或运行约束时 | 按 Service 自身规范在对应 Issue Worktree 中维护；不把单服务正文复制到 Workspace 全局文档 |
@@ -148,8 +149,9 @@ Intake
 
 具体事实按领域路由：
 
-- Work Item 的身份和生命周期以 `status.yaml` 为准；目标、范围、Issue、Plan、Decision 和 Release
-  分别以 [`work/README.md`](work/README.md) 指定的正式文件为准。
+- Work Item 的身份、生命周期、目标、范围和子产物以 [`work/README.md`](work/README.md) 及对应分类
+  README 指定的正式文件为准；仅新 `REQ-<YYYYMMDD>-<slug>` 从对象 Markdown 读取状态且不创建
+  `status.yaml`，旧 `REQ-<SEQUENCE>` 与其他四类继续读取并检查既有 `status.yaml`。
 - 当前业务分支内的 Service ID 与 Repository 来源以 `docs/system/services.yaml` 为准；本地路径由 Service ID
   推导。其他系统事实
   以 `docs/system/`、真实 Service 代码/测试和可复现 Evidence 共同验证；发现冲突时停止依赖旧结论，更新
@@ -163,9 +165,9 @@ Intake
 
 - 固定隔离单位为 `Work Item → Issue → Plan → Branch → Worktree → PR`；实际开发只在
   `worktrees/<work-item-id>/<issue-id>-<service>/` 中进行。
-- Service 开发 Branch 固定为 `<type>/<issue-topic>`；类型由 Work Item 映射，`issue-topic` 直接取自
-  `ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>` 的语义后缀。Work Item ID、Issue 序号和 Service ID
-  不进入 Branch 名。
+- Service 开发 Branch 固定为 `<type>/<issue-topic>`；类型由 Work Item 映射。新 Requirement Issue 的
+  `issue-topic` 取 `ISSUE-<YYYYMMDD>-<slug>` 的 `<slug>`；旧 Issue 继续取其既有语义后缀。Work Item ID、
+  Issue 日期或序号和 Service ID 不进入 Branch 名。
 - Worktree 创建、检查和清理使用
   [`issue-worktree`](.agents/skills/issue-worktree/SKILL.md)；Commit 与非 Force Push 使用
   [`git-delivery`](.agents/skills/git-delivery/SKILL.md)；GitHub PR、CI 和 Review 使用
