@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """用 disposable Repo、linked Worktree 和 bare Remote 验收 git-delivery。"""
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+import git_delivery as delivery
 
 
 SCRIPT = Path(__file__).with_name("git_delivery.py")
@@ -160,7 +161,7 @@ for argument in "$@"; do
   fi
 done
 if [ "$matched" -eq 1 ]; then
-  "$REAL_GIT" -C "$2" remote set-url --push origin "$NEW_PUSH_TARGET"
+  "$REAL_GIT" config --file "$MUTATE_CONFIG" remote.origin.pushurl "$NEW_PUSH_TARGET"
 fi
 exec "$REAL_GIT" "$@"
 """,
@@ -173,6 +174,42 @@ exec "$REAL_GIT" "$@"
                 "PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")),
                 "REAL_GIT": shutil.which("git") or "git",
                 "NEW_PUSH_TARGET": str(target),
+                "MUTATE_CONFIG": str(self.repo / ".git" / "config"),
+            }
+        )
+        return env
+
+    def rewriting_git_env(self, kind: str, target: Path) -> dict:
+        wrapper_dir = self.base / "git-wrapper-rewrite-{}".format(kind)
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+matched=0
+for argument in "$@"; do
+  if [ "$argument" = "push" ]; then matched=1; fi
+done
+if [ "$matched" -eq 1 ]; then
+  "$REAL_GIT" config --file "$MUTATE_CONFIG" "url.$REWRITE_TARGET.$REWRITE_KIND" "$ORIGINAL_TARGET"
+  for config in "$GIT_DIR/config" "$GIT_CONFIG_GLOBAL"; do
+    mode=$(stat -f '%Lp' "$config" 2>/dev/null || stat -c '%a' "$config")
+    if [ "$mode" != "600" ]; then exit 97; fi
+  done
+fi
+exec "$REAL_GIT" "$@"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")),
+                "REAL_GIT": shutil.which("git") or "git",
+                "MUTATE_CONFIG": str(self.repo / ".git" / "config"),
+                "REWRITE_TARGET": str(target),
+                "REWRITE_KIND": kind,
+                "ORIGINAL_TARGET": str(self.remote),
             }
         )
         return env
@@ -359,8 +396,8 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(pushed["status"], "PASS")
         self.assertEqual(self.git(push_remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(), sha)
         self.assertTrue(any("refs/heads/{}".format(BRANCH) in target for target in pushed["changed_targets"]))
-        expected_fingerprint = "sha256:{}".format(hashlib.sha256(str(push_remote).encode("utf-8")).hexdigest())
-        fetch_fingerprint = "sha256:{}".format(hashlib.sha256(str(self.remote).encode("utf-8")).hexdigest())
+        expected_fingerprint = delivery.remote_target_fingerprint(str(push_remote))
+        fetch_fingerprint = delivery.remote_target_fingerprint(str(self.remote))
         self.assertEqual(pushed["details"]["remote_target_fingerprint"], expected_fingerprint)
         self.assertEqual(pushed["details"]["remote_target_fingerprint_after"], expected_fingerprint)
         self.assertNotEqual(expected_fingerprint, fetch_fingerprint)
@@ -427,6 +464,82 @@ exec "$REAL_GIT" "$@"
         serialized = json.dumps(failed, ensure_ascii=False)
         self.assertNotIn(str(other_remote), serialized)
         self.assertNotIn(str(self.remote), serialized)
+
+    def test_push_ignores_injected_instead_of_and_push_instead_of(self) -> None:
+        committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
+        for kind in ("insteadOf", "pushInsteadOf"):
+            replacement = self.base / "{}-replacement.git".format(kind)
+            self.run_ok("git", "init", "--bare", str(replacement))
+            with self.subTest(kind=kind):
+                failed = self.invoke("push", env=self.rewriting_git_env(kind, replacement))
+                self.assertEqual(failed["status"], "FAIL", failed)
+                self.assertIn("Push Target 已变化", failed["error"]["cause"])
+                self.assertEqual(
+                    self.git(self.remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(),
+                    sha,
+                )
+                replacement_ref = subprocess.run(
+                    ["git", "--git-dir", str(replacement), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(BRANCH)],
+                    check=False,
+                )
+                self.assertEqual(replacement_ref.returncode, 1)
+                self.assertEqual(len(failed["details"]["remote_target_branch_observations"]), 2)
+                serialized = json.dumps(failed, ensure_ascii=False)
+                self.assertNotIn(str(replacement), serialized)
+                self.assertNotIn(str(self.remote), serialized)
+            self.run_ok(
+                "git",
+                "config",
+                "--file",
+                str(self.repo / ".git" / "config"),
+                "--remove-section",
+                "url.{}".format(replacement),
+            )
+
+    def test_remote_credentials_are_rejected_and_evidence_never_contains_targets(self) -> None:
+        user_token = "visible-" + "token"
+        password = "visible-" + "password"
+        query_token = "visible-query-" + "token"
+        credential_targets = (
+            "https://{}@example.invalid/repository.git".format(user_token),
+            "https://user" + ":" + password + "@example.invalid/repository.git",
+            "https://example.invalid/repository.git?access_{}={}".format("token", query_token),
+        )
+        for remote_target in credential_targets:
+            with self.subTest(remote_target=remote_target.split("@")[0]):
+                self.git(self.target, "remote", "set-url", "--push", "origin", remote_target)
+                blocked = self.invoke("inspect")
+                self.assertEqual(blocked["status"], "BLOCKED")
+                serialized = json.dumps(blocked, ensure_ascii=False)
+                self.assertNotIn(remote_target, serialized)
+                self.assertNotIn("visible-token", serialized)
+                self.assertNotIn("visible-password", serialized)
+                self.assertNotIn("visible-query-token", serialized)
+                self.assertTrue(any("get-url --push" in item["source"] for item in blocked["evidence"]))
+                self.assertFalse(any("ls-remote" in item["source"] for item in blocked["evidence"]))
+
+        quoted_target = str(self.base / ("missing-'quoted-" + "x" * 220 + ".git"))
+        self.git(self.target, "remote", "set-url", "--push", "origin", quoted_target)
+        unavailable = self.invoke("inspect")
+        serialized = json.dumps(unavailable, ensure_ascii=False)
+        self.assertEqual(unavailable["status"], "BLOCKED")
+        self.assertNotIn(quoted_target, serialized)
+        self.assertNotIn("missing-'quoted", serialized)
+        remote_evidence = [item for item in unavailable["evidence"] if "ls-remote" in item["source"]]
+        self.assertTrue(remote_evidence)
+        self.assertTrue(all("status=FAIL" in item["reference"] and "ref_count=0" in item["reference"] for item in remote_evidence))
+        self.assertTrue(all("output=" not in item["reference"] for item in remote_evidence))
+
+    def test_ssh_and_scp_username_is_part_of_target_identity(self) -> None:
+        self.assertNotEqual(
+            delivery.remote_target_fingerprint("ssh://alice@example.invalid/team/repo.git"),
+            delivery.remote_target_fingerprint("ssh://bob@example.invalid/team/repo.git"),
+        )
+        self.assertNotEqual(
+            delivery.remote_target_fingerprint("alice@example.invalid:team/repo.git"),
+            delivery.remote_target_fingerprint("bob@example.invalid:team/repo.git"),
+        )
 
     def test_provider_managed_ref_change_is_recorded_without_false_failure(self) -> None:
         hook = self.remote / "hooks" / "post-receive"

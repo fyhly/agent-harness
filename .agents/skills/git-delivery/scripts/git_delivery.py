@@ -11,7 +11,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlsplit
 
 from master_path_guard import GuardError, guard_tree
 
@@ -121,17 +123,52 @@ def command_reference(proc: subprocess.CompletedProcess, hide_output: bool = Fal
     return "exit={}; output={}".format(proc.returncode, output[:1000] or "<empty>")
 
 
-def remote_command_reference(proc: subprocess.CompletedProcess, remote_target: str) -> str:
-    reference = command_reference(proc)
-    for value in (remote_target, redact(remote_target)):
-        if value:
-            reference = reference.replace(value, "<remote-target>")
-    return "{}; target_fingerprint={}".format(reference, remote_target_fingerprint(remote_target))
+def canonical_remote_target(remote_target: str) -> str:
+    if not remote_target or any(character in remote_target for character in "\r\n\0"):
+        raise DeliveryError("BLOCKED", "remote.target", "Remote Target 不是安全的单行地址", "配置无控制字符的唯一 Push Target")
+    try:
+        parsed = urlsplit(remote_target)
+        scheme = parsed.scheme.lower()
+        username, password, hostname, port_number = parsed.username, parsed.password, parsed.hostname, parsed.port
+    except ValueError as exc:
+        raise DeliveryError("BLOCKED", "remote.target", "Remote Target URL 结构无效", "配置可解析且不含凭据的唯一 Push Target") from exc
+    if parsed.scheme:
+        if password is not None or (scheme in {"http", "https"} and username is not None):
+            raise DeliveryError(
+                "BLOCKED",
+                "remote.target",
+                "Remote HTTP(S) userinfo 或 URL password 可能包含凭据",
+                "改用无 userinfo/token 的 URL 与独立凭据 Provider；SSH username 可以保留",
+            )
+        if scheme in {"http", "https"} and (parsed.query or parsed.fragment):
+            raise DeliveryError(
+                "BLOCKED",
+                "remote.target",
+                "Remote HTTP(S) URL query 或 fragment 无法证明不携带凭据",
+                "移除 query、fragment 和 userinfo，改用独立 Credential Provider",
+            )
+        identity = "{}@".format(unquote(username)) if username else ""
+        port = ":{}".format(port_number) if port_number is not None else ""
+        return "{}://{}{}{}{}".format(scheme, identity, (hostname or "").lower(), port, parsed.path)
+    scp = re.fullmatch(r"(?:(?P<identity>[^@/:\s]+)@)?(?P<host>[^/:\s]+):(?P<path>.+)", remote_target)
+    if scp:
+        identity = "{}@".format(scp.group("identity")) if scp.group("identity") else ""
+        return "ssh://{}{}{}".format(identity, scp.group("host").lower(), "/" + scp.group("path").lstrip("/"))
+    return str(Path(remote_target).expanduser().resolve(strict=False))
 
 
 def remote_target_fingerprint(remote_target: str) -> str:
-    normalized = re.sub(r"^[^/@\s]+@", "<identity>@", redact(remote_target))
-    return "sha256:{}".format(hashlib.sha256(normalized.encode("utf-8")).hexdigest())
+    canonical = canonical_remote_target(remote_target)
+    return "sha256:{}".format(hashlib.sha256(canonical.encode("utf-8")).hexdigest())
+
+
+def remote_command_reference(proc: subprocess.CompletedProcess, remote_target: str, ref_count: int) -> str:
+    return "exit={}; status={}; ref_count={}; target_fingerprint={}".format(
+        proc.returncode,
+        "PASS" if proc.returncode == 0 else "FAIL",
+        ref_count,
+        remote_target_fingerprint(remote_target),
+    )
 
 
 def run_git(
@@ -140,15 +177,55 @@ def run_git(
     input_text: Optional[str] = None,
     remote_action: bool = False,
     reconcile_timeout: bool = False,
+    isolated_transport: bool = False,
 ) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     for name in list(env):
         if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} or name.startswith("GIT_CONFIG"):
             env.pop(name, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    temporary = None
+    command = ["git", "-C", str(cwd), *args]
+    if isolated_transport:
+        objects = run_git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+        if objects.returncode or not Path(objects.stdout.strip()).is_dir():
+            raise DeliveryError(
+                "FAIL",
+                "git.transport",
+                "无法解析当前 Repo object directory",
+                "修复 Git object database 后重试",
+            )
+        temporary = tempfile.TemporaryDirectory(prefix="git-delivery-transport-")
+        transport_root = Path(temporary.name)
+        git_dir = transport_root / "repo.git"
+        (git_dir / "objects").mkdir(parents=True)
+        (git_dir / "refs").mkdir()
+        local_config = git_dir / "config"
+        global_config = transport_root / "global.config"
+        (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        for path, content in ((local_config, "[core]\n\tbare = true\n"), (global_config, "")):
+            descriptor = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write(content)
+        home = transport_root / "home"
+        xdg = transport_root / "xdg"
+        home.mkdir()
+        xdg.mkdir()
+        env.update(
+            {
+                "GIT_DIR": str(git_dir),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_SYSTEM": os.devnull,
+                "GIT_CONFIG_GLOBAL": str(global_config),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects.stdout.strip(),
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(xdg),
+            }
+        )
+        command = ["git", *args]
     try:
         return subprocess.run(
-            ["git", "-C", str(cwd), *args],
+            command,
             input=input_text,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -166,7 +243,7 @@ def run_git(
             if isinstance(stderr, bytes):
                 stderr = stderr.decode(errors="replace")
             completed = subprocess.CompletedProcess(
-                ["git", "-C", str(cwd), *args],
+                command,
                 124,
                 stdout,
                 "{}\ntimeout=30s; Git 命令已终止，动作可能已产生副作用".format(stderr).strip(),
@@ -181,16 +258,15 @@ def run_git(
             [
                 evidence(
                     "命令输出",
-                    (
-                        "git -C {} <remote-command>".format(cwd)
-                        if remote_action
-                        else "git -C {} {}".format(cwd, " ".join(args))
-                    ),
+                    "git <isolated-remote-command>" if remote_action else "git -C {} {}".format(cwd, " ".join(args)),
                     "timeout=30s",
                     "Git 命令超时，未将未知结果标记为成功",
                 )
             ],
         ) from exc
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
 
 
 def inside(root: Path, candidate: Path) -> bool:
@@ -523,8 +599,10 @@ def require_remote(target: Path, remote: str, proofs: List[Dict[str, str]]) -> T
     proc = run_git(target, "remote", "get-url", "--push", "--all", remote)
     proof = evidence(
         "命令输出",
-        "git -C {} remote get-url --push --all {}".format(target, remote),
-        "{}; target_fingerprint=unavailable".format(command_reference(proc, hide_output=True)),
+        "git remote get-url --push --all <explicit>",
+        "exit={}; status={}; target_count={}; target_fingerprint=unavailable".format(
+            proc.returncode, "PASS" if proc.returncode == 0 else "FAIL", len(proc.stdout.splitlines())
+        ),
         "解析显式 Remote 的实际 Push Target；URL 已脱敏",
     )
     proofs.append(proof)
@@ -545,8 +623,12 @@ def require_remote(target: Path, remote: str, proofs: List[Dict[str, str]]) -> T
             "保留一个已确认的 Push URL 后重试，避免向多个目标写入",
             proofs,
         )
-    fingerprint = remote_target_fingerprint(targets[0])
-    proof["reference"] = "exit=0; output=<redacted>; target_fingerprint={}".format(fingerprint)
+    try:
+        fingerprint = remote_target_fingerprint(targets[0])
+    except DeliveryError as exc:
+        exc.proofs = proofs
+        raise
+    proof["reference"] = "exit=0; status=PASS; target_count=1; target_fingerprint={}".format(fingerprint)
     return targets[0], fingerprint
 
 
@@ -584,12 +666,20 @@ def read_remote_default_branch(
     remote_target: str,
     proofs: List[Dict[str, str]],
 ) -> str:
-    proc = run_git(target, "ls-remote", "--symref", remote_target, "HEAD", remote_action=True)
+    proc = run_git(
+        target,
+        "ls-remote",
+        "--symref",
+        remote_target,
+        "HEAD",
+        remote_action=True,
+        isolated_transport=True,
+    )
     proofs.append(
         evidence(
             "外部能力结果",
-            "git -C {} ls-remote --symref <{}-push-target> HEAD".format(target, remote),
-            remote_command_reference(proc, remote_target),
+            "git ls-remote --symref <frozen-target> HEAD",
+            remote_command_reference(proc, remote_target, len(proc.stdout.splitlines())),
             "解析实际 Push Target 的远端默认分支",
         )
     )
@@ -761,12 +851,19 @@ def read_remote_refs(
     proofs: List[Dict[str, str]],
     failure_status: str = "BLOCKED",
 ) -> Dict[str, str]:
-    proc = run_git(target, "ls-remote", "--refs", remote_target, remote_action=True)
+    proc = run_git(
+        target,
+        "ls-remote",
+        "--refs",
+        remote_target,
+        remote_action=True,
+        isolated_transport=True,
+    )
     proofs.append(
         evidence(
             "外部能力结果",
-            "git -C {} ls-remote --refs <{}-push-target>".format(target, remote),
-            remote_command_reference(proc, remote_target),
+            "git ls-remote --refs <frozen-target>",
+            remote_command_reference(proc, remote_target, len(proc.stdout.splitlines())),
             "读取实际 Push Target 的真实 Ref 快照，排除符号 HEAD 与 peeled 伪 Ref",
         )
     )
@@ -994,7 +1091,8 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
             details=details,
         )
 
-    refspec = "{}:refs/heads/{}".format(branch, branch)
+    local_sha = str(details["local_sha"])
+    refspec = "{}:refs/heads/{}".format(local_sha, branch)
     push_args = (
         "-c",
         "push.followTags=false",
@@ -1022,22 +1120,26 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
         remote_target,
         refspec,
     )
-    proc = run_git(target, *push_args, remote_action=True, reconcile_timeout=True)
+    proc = run_git(
+        target,
+        *push_args,
+        remote_action=True,
+        reconcile_timeout=True,
+        isolated_transport=True,
+    )
     proofs.append(
         evidence(
             "外部能力结果",
-            "git -C {} <isolated-push-config> push <negative-safety-flags> <frozen-target> {}".format(
-                target, refspec
-            ),
-            "exit={}; {}output=<redacted>; pre_target_fingerprint={}".format(
+            "git <isolated-transport-config> push <negative-safety-flags> <frozen-target> <local-sha>:refs/heads/<deterministic>",
+            "exit={}; status={}; {}target_fingerprint={}".format(
                 proc.returncode,
+                "PASS" if proc.returncode == 0 else "FAIL",
                 "timeout=30s; " if getattr(proc, "timed_out", False) else "",
                 remote_target_fingerprint_before,
             ),
             "按动作前 Target 指纹执行非强制同名 Branch Push；实际 Target 以后置指纹和 Ref 回读为准",
         )
     )
-    local_sha = str(details["local_sha"])
     after_refs: Optional[Dict[str, str]] = None
     upstream_after: Optional[Dict[str, object]] = None
     observation_errors = []

@@ -5,7 +5,8 @@
 - 标识（ID）：`ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>`
 - 父工作项：`<相对链接>`
 - 工作项类型：`<Requirement|Bug|Incident|Tech Debt|Maintenance>`
-- 服务：`<一个已确认服务>`
+- Target 类型：`<workspace|service；必须且只能选择一个>`
+- Service ID：`<Target=service 时填写一个已确认 service-id；Target=workspace 时填 NOT_APPLICABLE>`
 - 状态：`<状态>`
 - 负责人：`<负责人>`
 
@@ -49,6 +50,8 @@
 
 ## 执行引用
 
+- Workspace protocol 结果：`<Target=workspace 时记录 Workspace、Branch、Worktree 或 Gate Evidence；否则 NOT_APPLICABLE>`
+- Service 结果：`<Target=service 时记录同一 Service ID 及其交付 Evidence；否则 NOT_APPLICABLE>`
 - 方案：`<相对链接或 PENDING>`
 - 决定或 ADR：`<相对链接或 NONE>`
 - 分支（Branch）：`<引用或 NOT_CREATED>`

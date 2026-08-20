@@ -119,9 +119,12 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
   再用 `git commit-tree` 创建单父 Commit，并以带旧 HEAD 的 `git update-ref` compare-and-swap 原子推进
   Branch。存在 unstaged、untracked、冲突或空 Index 时 `BLOCKED`；冻结后 Index 改变不能改变 Commit Tree。
 - `push`：要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的 Remote，以及无法确认或等于
-  目标 Branch 的远端默认分支；preflight 解析并冻结唯一实际 Push Target URL，通过命令级负向选项关闭
-  all、tags、follow-tags、prune、delete、force、递归 Submodule、签名和 Push Option，只向该冻结 URL
-  执行同名 Branch 的 `--porcelain` Push，不再以可变 Remote 名作为写目标。动作后重新解析 Remote 指纹，
+  目标 Branch 的远端默认分支；preflight 解析并冻结唯一实际 Push Target URL。所有 literal Target transport
+  命令使用 disposable bare Git dir、0600 local/global config、禁用 system config，并通过当前 Repo object
+  directory 的只读 alternate 获取待推对象；因此不读取可变 system/global/local `url.*.insteadOf` 或
+  `pushInsteadOf`。命令级负向选项关闭 all、tags、follow-tags、prune、delete、force、递归 Submodule、签名和
+  Push Option，只向该冻结 URL 执行同名 Branch 的 `--porcelain` Push，不再以可变 Remote 名作为写目标。
+  动作后重新解析 Remote 指纹，
   并用 `ls-remote --refs` 分别回读冻结 Target 与任何替换 Target；Target 被替换时整体 `FAIL`，替换 Target
   只读且不得收到写入。URL Push 成功且 Target 未变时，如 Upstream 未建立，则只配置原 Remote 名与同名
   Tracking Branch，并以 compare-and-swap 同步已验证 SHA 后回读；Remote URL 不写入 Branch 配置。额外
@@ -188,9 +191,12 @@ details:
 - 拒绝路径穿越、符号链接越界、错误 Repo / Branch / Worktree 登记、dirty Repo 基准、错误 Upstream
   和不明确目标；实际 Push URL 必须唯一，写入只使用 preflight 冻结 Target；不直接修改
   `repos/<service>/` 内容。
-- 只对移除凭据后的 Push Target 计算稳定 SHA-256 指纹；日志、JSON 和异常不输出 URL，只输出指纹。
-  Push 后重新解析 Remote，指纹变化或无法确认时返回 `FAIL` / `BLOCKED`，同时分别回读冻结 Target 与
-  替换 Target 的目标 Branch SHA；替换 Target 永远只读，不因 Remote 名相同把写入重定向过去。
+- 拒绝 HTTP(S) userinfo、query、fragment 与任何 URL password；先形成不含凭据的 canonical Target，再对精确
+  scheme/identity/host/port/path 计算 SHA-256。SSH/scp username 是非秘密 Target identity，因此同 host/path 的
+  不同 username 指纹不同。日志、JSON 和异常
+  不输出 URL 或秘密，只输出指纹。Push 后重新解析 Remote，指纹变化或无法确认时返回 `FAIL` / `BLOCKED`，
+  同时分别回读冻结 Target 与替换 Target 的目标 Branch SHA；替换 Target 永远只读，不因 Remote 名相同把
+  写入重定向过去。
 - 不提供或执行 Amend、Merge、Rebase、History Rewrite、Force Push、Branch 删除、PR、CI 或部署。
   不使用 `--force`，也不以其他 Refspec 覆盖远端历史。
 - `inspect` 无副作用；`push` 对同一 SHA 幂等；`commit` 成功后不得盲目重试。相同精确目标的写动作

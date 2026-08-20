@@ -70,10 +70,14 @@
 
 ### 通用契约
 
+五类 Work Item 的每个 Issue 必须且只能声明一个 Target：`workspace`，或 `service` 加一个已确认的
+`service-id`。禁止同时声明、遗漏 Target，或为 `workspace` 填写 `service-id`；Issue 的 Worktree、Branch、
+Commit、Push 与 Review 结果必须回指同一 Target。
+
 Bug、Incident、Tech Debt、Maintenance 和旧 `REQ-<SEQUENCE>` 对象的 Issue、Plan、Decision 和 Release
 都是父 Work Item 的子产物，不是全局对象：
 
-1. Issue 位于父级 `issues/`，并在元数据中引用父 Work Item；一个 Issue 只负责一个已确认 Service。
+1. Issue 位于父级 `issues/`，并在元数据中引用父 Work Item。
 2. Plan 与同名 Issue 一一对应，必须反向引用同一 Issue 和父级。
 3. Decision 使用父级 `decisions.md` 中唯一的 `DEC-<SEQUENCE>`；长期架构决定另写入 `docs/adr/` 并链接。
 4. Release 使用父级 `release/<RELEASE-ID>.md`，必须引用父级和纳入范围的 Issue；没有真实发布记录时
