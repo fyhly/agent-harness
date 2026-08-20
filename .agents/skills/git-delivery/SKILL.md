@@ -119,10 +119,14 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
   再用 `git commit-tree` 创建单父 Commit，并以带旧 HEAD 的 `git update-ref` compare-and-swap 原子推进
   Branch。存在 unstaged、untracked、冲突或空 Index 时 `BLOCKED`；冻结后 Index 改变不能改变 Commit Tree。
 - `push`：要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的 Remote，以及无法确认或等于
-  目标 Branch 的远端默认分支；preflight 解析并冻结唯一实际 Push Target URL。所有 literal Target transport
-  命令使用 disposable bare Git dir、0600 local/global config、禁用 system config，并通过当前 Repo object
-  directory 的只读 alternate 获取待推对象；因此不读取可变 system/global/local `url.*.insteadOf` 或
-  `pushInsteadOf`。命令级负向选项关闭 all、tags、follow-tags、prune、delete、force、递归 Submodule、签名和
+  目标 Branch 的远端默认分支；preflight 只接受 local/file、scp-like/ssh、http、https transport，并按精确
+  Issue Worktree 的原生 `git -C` 语义解析 local、relative 与 file URL，经 realpath 冻结 canonical Target。
+  所有 literal Target transport 命令使用与源 Repo 相同、经 `rev-parse --show-object-format` 验证的 sha1/sha256
+  disposable bare Git dir、0600 local/global config、禁用 system config，并通过当前 Repo object directory 的
+  只读 alternate 获取待推对象；未知或不支持的 object format 返回 `BLOCKED`。隔离 transport 不继承
+  `credential.helper`、proxy、TLS 或 `core.sshCommand` 的 system/global/local 配置及对应环境覆盖，也不读取
+  `url.*.insteadOf` / `pushInsteadOf`；依赖这些配置的访问会明确失败，绝不回退到原 Repo transport 配置。
+  命令级负向选项关闭 all、tags、follow-tags、prune、delete、force、递归 Submodule、签名和
   Push Option，只向该冻结 URL 执行同名 Branch 的 `--porcelain` Push，不再以可变 Remote 名作为写目标。
   动作后重新解析 Remote 指纹，
   并用 `ls-remote --refs` 分别回读冻结 Target 与任何替换 Target；Target 被替换时整体 `FAIL`，替换 Target
@@ -191,8 +195,9 @@ details:
 - 拒绝路径穿越、符号链接越界、错误 Repo / Branch / Worktree 登记、dirty Repo 基准、错误 Upstream
   和不明确目标；实际 Push URL 必须唯一，写入只使用 preflight 冻结 Target；不直接修改
   `repos/<service>/` 内容。
-- 拒绝 HTTP(S) userinfo、query、fragment 与任何 URL password；先形成不含凭据的 canonical Target，再对精确
-  scheme/identity/host/port/path 计算 SHA-256。SSH/scp username 是非秘密 Target identity，因此同 host/path 的
+- 只允许 local/file、scp-like/ssh、http、https transport；其他 scheme 返回 `BLOCKED`。拒绝任何 query、
+  fragment、URL password、HTTP(S) userinfo 与 percent-encoded userinfo；先形成不含凭据的 canonical Target，
+  再对精确 scheme/identity/host/port/path 计算 SHA-256。SSH/scp username 是非秘密 Target identity，因此同 host/path 的
   不同 username 指纹不同。日志、JSON 和异常
   不输出 URL 或秘密，只输出指纹。Push 后重新解析 Remote，指纹变化或无法确认时返回 `FAIL` / `BLOCKED`，
   同时分别回读冻结 Target 与替换 Target 的目标 Branch SHA；替换 Target 永远只读，不因 Remote 名相同把

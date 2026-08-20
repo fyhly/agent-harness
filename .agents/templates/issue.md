@@ -2,7 +2,7 @@
 
 ## 元数据
 
-- 标识（ID）：`ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>`
+- 标识（ID）：旧工作项使用 `ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>`；日期型 Requirement 使用 `ISSUE-<YYYYMMDD>-<小写 kebab-case 业务含义>`
 - 父工作项：`<相对链接>`
 - 工作项类型：`<Requirement|Bug|Incident|Tech Debt|Maintenance>`
 - Target 类型：`<workspace|service；必须且只能选择一个>`
@@ -50,8 +50,7 @@
 
 ## 执行引用
 
-- Workspace protocol 结果：`<Target=workspace 时记录 Workspace、Branch、Worktree 或 Gate Evidence；否则 NOT_APPLICABLE>`
-- Service 结果：`<Target=service 时记录同一 Service ID 及其交付 Evidence；否则 NOT_APPLICABLE>`
+- Target 结果：`<记录 Target 类型、Target ID、Repository、Branch、Worktree 与 Gate Evidence>`
 - 方案：`<相对链接或 PENDING>`
 - 决定或 ADR：`<相对链接或 NONE>`
 - 分支（Branch）：`<引用或 NOT_CREATED>`

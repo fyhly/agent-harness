@@ -214,6 +214,48 @@ exec "$REAL_GIT" "$@"
         )
         return env
 
+    def retargeting_symlink_env(self, link: Path, target: Path) -> dict:
+        wrapper_dir = self.base / "git-wrapper-retarget-symlink"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+for argument in "$@"; do
+  if [ "$argument" = "push" ]; then
+    rm "$REMOTE_LINK" && ln -s "$NEW_LINK_TARGET" "$REMOTE_LINK"
+    break
+  fi
+done
+exec "$REAL_GIT" "$@"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "REMOTE_LINK": str(link), "NEW_LINK_TARGET": str(target)})
+        return env
+
+    def unknown_object_format_env(self) -> dict:
+        wrapper_dir = self.base / "git-wrapper-unknown-object-format"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+for argument in "$@"; do
+  if [ "$argument" = "--show-object-format" ]; then
+    printf 'sha512\\n'
+    exit 0
+  fi
+done
+exec "$REAL_GIT" "$@"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git"})
+        return env
+
     def invoke(
         self,
         action: str,
@@ -416,6 +458,34 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(ambiguous["status"], "BLOCKED")
         self.assertIn("唯一 Push Target", ambiguous["error"]["cause"])
 
+    def test_relative_and_file_targets_resolve_from_exact_issue_worktree(self) -> None:
+        relative = os.path.relpath(self.remote, self.target)
+        self.git(self.target, "remote", "set-url", "--push", "origin", relative)
+        relative_result = self.invoke("inspect")
+        self.assertEqual(relative_result["status"], "PASS", relative_result)
+        expected = delivery.remote_target_fingerprint(str(self.remote.resolve()))
+        self.assertEqual(relative_result["details"]["remote_target_fingerprint"], expected)
+
+        self.git(self.target, "remote", "set-url", "--push", "origin", self.remote.as_uri())
+        file_result = self.invoke("inspect")
+        self.assertEqual(file_result["status"], "PASS", file_result)
+        self.assertEqual(file_result["details"]["remote_target_fingerprint"], expected)
+
+    def test_symlink_target_is_frozen_and_retarget_drift_fails(self) -> None:
+        replacement = self.base / "symlink-replacement.git"
+        self.run_ok("git", "init", "--bare", str(replacement))
+        self.git(self.repo, "push", str(replacement), "main:refs/heads/main")
+        self.git(replacement, "symbolic-ref", "HEAD", "refs/heads/main")
+        link = self.base / "remote-link.git"
+        link.symlink_to(self.remote)
+        self.git(self.target, "remote", "set-url", "--push", "origin", str(link))
+        committed = self.commit_delivery_change()
+        failed = self.invoke("push", env=self.retargeting_symlink_env(link, replacement))
+        self.assertEqual(failed["status"], "FAIL", failed)
+        self.assertIn("Push Target 已变化", failed["error"]["cause"])
+        self.assertEqual(self.git(self.remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(), committed["details"]["commit_sha"])
+        self.assertEqual(subprocess.run(["git", "-C", str(replacement), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(BRANCH)], check=False).returncode, 1)
+
     def test_remote_default_branch_is_blocked_before_push(self) -> None:
         self.git(self.target, "push", "origin", "{}:refs/heads/{}".format(BRANCH, BRANCH))
         self.git(self.remote, "symbolic-ref", "HEAD", "refs/heads/{}".format(BRANCH))
@@ -497,6 +567,72 @@ exec "$REAL_GIT" "$@"
                 "url.{}".format(replacement),
             )
 
+    def test_isolated_transport_ignores_system_global_transport_config_without_fallback(self) -> None:
+        blocked_url = "http://127.0.0.1:1/repository.git"
+        for scope in ("system", "global"):
+            config_root = self.base / "{}-transport-config".format(scope)
+            config_root.mkdir()
+            config = config_root / ("gitconfig" if scope == "system" else ".gitconfig")
+            config.write_text(
+                """[credential]
+\thelper = unsafe-helper
+[http]
+\tproxy = http://127.0.0.1:2
+\tsslVerify = false
+[core]
+\tsshCommand = unsafe-ssh
+[url \"{remote}\"]
+\tinsteadOf = {blocked}
+""".format(remote=self.remote, blocked=blocked_url),
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            if scope == "system":
+                env["GIT_CONFIG_SYSTEM"] = str(config)
+            else:
+                env["HOME"] = str(config_root)
+            with self.subTest(scope=scope):
+                inherited = subprocess.run(["git", "-C", str(self.target), "ls-remote", blocked_url], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False, env=env)
+                self.assertEqual(inherited.returncode, 0, inherited.stdout + inherited.stderr)
+                previous = os.environ.copy()
+                try:
+                    os.environ.clear()
+                    os.environ.update(env)
+                    for key in ("credential.helper", "http.proxy", "http.sslVerify", "core.sshCommand"):
+                        configured = delivery.run_git(self.target, "config", "--get", key, isolated_transport=True)
+                        self.assertNotEqual(configured.returncode, 0, (scope, key, configured.stdout, configured.stderr))
+                    unavailable = delivery.run_git(self.target, "ls-remote", blocked_url, remote_action=True, isolated_transport=True)
+                    self.assertNotEqual(unavailable.returncode, 0, (scope, unavailable.stdout, unavailable.stderr))
+                finally:
+                    os.environ.clear()
+                    os.environ.update(previous)
+
+    def test_real_sha256_repository_uses_matching_isolated_object_format(self) -> None:
+        source = self.base / "sha256-source"
+        remote = self.base / "sha256-remote.git"
+        self.run_ok("git", "init", "--object-format=sha256", str(source))
+        self.git(source, "config", "user.email", "sha256@example.invalid")
+        self.git(source, "config", "user.name", "SHA256 Test")
+        (source / "value.txt").write_text("sha256\n", encoding="utf-8")
+        self.git(source, "add", "value.txt")
+        self.git(source, "commit", "-m", "sha256 initial")
+        self.git(source, "branch", "-M", "main")
+        self.run_ok("git", "init", "--bare", "--object-format=sha256", str(remote))
+        source_sha = self.git(source, "rev-parse", "HEAD").stdout.strip()
+        pushed = delivery.run_git(source, "push", str(remote), "{}:refs/heads/main".format(source_sha), remote_action=True, isolated_transport=True)
+        self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        sha = self.git(remote, "rev-parse", "refs/heads/main").stdout.strip()
+        self.assertEqual(sha, source_sha)
+        self.assertRegex(sha, r"^[0-9a-f]{64}$")
+        self.assertEqual(self.git(source, "rev-parse", "--show-object-format").stdout.strip(), "sha256")
+        self.assertEqual(self.git(remote, "rev-parse", "--show-object-format").stdout.strip(), "sha256")
+
+    def test_unknown_object_format_is_blocked(self) -> None:
+        blocked = self.invoke("inspect", env=self.unknown_object_format_env())
+        self.assertEqual(blocked["status"], "BLOCKED", blocked)
+        self.assertEqual(blocked["error"]["location"], "git.transport.object-format")
+        self.assertIn("不受支持", blocked["error"]["cause"])
+
     def test_remote_credentials_are_rejected_and_evidence_never_contains_targets(self) -> None:
         user_token = "visible-" + "token"
         password = "visible-" + "password"
@@ -505,6 +641,12 @@ exec "$REAL_GIT" "$@"
             "https://{}@example.invalid/repository.git".format(user_token),
             "https://user" + ":" + password + "@example.invalid/repository.git",
             "https://example.invalid/repository.git?access_{}={}".format("token", query_token),
+            "https://example.invalid/repository.git#visible-fragment-secret",
+            "ssh://user:" + password + "@example.invalid/repository.git",
+            "ssh://user%3Avisible-percent-secret@example.invalid/repository.git",
+            "user%3Avisible-percent-secret@example.invalid:repository.git",
+            "custom+git://example.invalid/repository.git",
+            "ext::visible-helper-command",
         )
         for remote_target in credential_targets:
             with self.subTest(remote_target=remote_target.split("@")[0]):
@@ -516,6 +658,8 @@ exec "$REAL_GIT" "$@"
                 self.assertNotIn("visible-token", serialized)
                 self.assertNotIn("visible-password", serialized)
                 self.assertNotIn("visible-query-token", serialized)
+                self.assertNotIn("visible-fragment-secret", serialized)
+                self.assertNotIn("visible-percent-secret", serialized)
                 self.assertTrue(any("get-url --push" in item["source"] for item in blocked["evidence"]))
                 self.assertFalse(any("ls-remote" in item["source"] for item in blocked["evidence"]))
 
@@ -532,6 +676,10 @@ exec "$REAL_GIT" "$@"
         self.assertTrue(all("output=" not in item["reference"] for item in remote_evidence))
 
     def test_ssh_and_scp_username_is_part_of_target_identity(self) -> None:
+        self.assertEqual(
+            delivery.canonical_remote_target("example.invalid:team/repo.git"),
+            "ssh://example.invalid/team/repo.git",
+        )
         self.assertNotEqual(
             delivery.remote_target_fingerprint("ssh://alice@example.invalid/team/repo.git"),
             delivery.remote_target_fingerprint("ssh://bob@example.invalid/team/repo.git"),

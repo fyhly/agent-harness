@@ -123,7 +123,7 @@ def command_reference(proc: subprocess.CompletedProcess, hide_output: bool = Fal
     return "exit={}; output={}".format(proc.returncode, output[:1000] or "<empty>")
 
 
-def canonical_remote_target(remote_target: str) -> str:
+def canonical_remote_target(remote_target: str, cwd: Optional[Path] = None) -> str:
     if not remote_target or any(character in remote_target for character in "\r\n\0"):
         raise DeliveryError("BLOCKED", "remote.target", "Remote Target 不是安全的单行地址", "配置无控制字符的唯一 Push Target")
     try:
@@ -132,33 +132,39 @@ def canonical_remote_target(remote_target: str) -> str:
         username, password, hostname, port_number = parsed.username, parsed.password, parsed.hostname, parsed.port
     except ValueError as exc:
         raise DeliveryError("BLOCKED", "remote.target", "Remote Target URL 结构无效", "配置可解析且不含凭据的唯一 Push Target") from exc
-    if parsed.scheme:
-        if password is not None or (scheme in {"http", "https"} and username is not None):
-            raise DeliveryError(
-                "BLOCKED",
-                "remote.target",
-                "Remote HTTP(S) userinfo 或 URL password 可能包含凭据",
-                "改用无 userinfo/token 的 URL 与独立凭据 Provider；SSH username 可以保留",
-            )
-        if scheme in {"http", "https"} and (parsed.query or parsed.fragment):
-            raise DeliveryError(
-                "BLOCKED",
-                "remote.target",
-                "Remote HTTP(S) URL query 或 fragment 无法证明不携带凭据",
-                "移除 query、fragment 和 userinfo，改用独立 Credential Provider",
-            )
-        identity = "{}@".format(unquote(username)) if username else ""
-        port = ":{}".format(port_number) if port_number is not None else ""
-        return "{}://{}{}{}{}".format(scheme, identity, (hostname or "").lower(), port, parsed.path)
+    base = (cwd or Path.cwd()).resolve()
+    if scheme == "file":
+        if parsed.query or parsed.fragment or username is not None or password is not None or port_number is not None or hostname not in (None, "", "localhost"):
+            raise DeliveryError("BLOCKED", "remote.target", "file URL 含不支持的 authority、userinfo、query 或 fragment", "使用无附加成分的本地路径或 file URL")
+        path = Path(unquote(parsed.path)).expanduser()
+        return str((path if path.is_absolute() else base / path).resolve(strict=False))
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*::", remote_target):
+        raise DeliveryError("BLOCKED", "remote.target", "Git remote helper transport 不受支持", "仅使用本地/file、scp-like/ssh、http 或 https transport")
     scp = re.fullmatch(r"(?:(?P<identity>[^@/:\s]+)@)?(?P<host>[^/:\s]+):(?P<path>.+)", remote_target)
-    if scp:
+    if scp and "://" not in remote_target:
+        if scp.group("identity") and "%" in scp.group("identity"):
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like percent-encoded userinfo 可能包含凭据", "SSH/scp 仅允许未转义 username 且不得包含 password")
         identity = "{}@".format(scp.group("identity")) if scp.group("identity") else ""
         return "ssh://{}{}{}".format(identity, scp.group("host").lower(), "/" + scp.group("path").lstrip("/"))
-    return str(Path(remote_target).expanduser().resolve(strict=False))
+    if scheme:
+        if scheme not in {"ssh", "http", "https"}:
+            raise DeliveryError("BLOCKED", "remote.target", "Remote Target transport 不受支持：{}".format(scheme), "仅使用本地/file、scp-like/ssh、http 或 https transport")
+        userinfo = parsed.netloc.rsplit("@", 1)[0] if "@" in parsed.netloc else None
+        if parsed.query or parsed.fragment:
+            raise DeliveryError("BLOCKED", "remote.target", "Remote URL query 或 fragment 无法证明不携带凭据", "移除 query、fragment 和 userinfo，改用独立 Credential Provider")
+        if password is not None or (userinfo is not None and "%" in userinfo) or (scheme in {"http", "https"} and username is not None):
+            raise DeliveryError("BLOCKED", "remote.target", "Remote userinfo 或 URL password 可能包含凭据", "HTTP(S) 移除 userinfo；SSH 仅允许未转义 username 且不得包含 password")
+        if not hostname:
+            raise DeliveryError("BLOCKED", "remote.target", "Remote URL 缺少 host", "配置具有明确 host 的受支持 Remote URL")
+        identity = "{}@".format(username) if username else ""
+        port = ":{}".format(port_number) if port_number is not None else ""
+        return "{}://{}{}{}{}".format(scheme, identity, hostname.lower(), port, parsed.path)
+    path = Path(remote_target).expanduser()
+    return str((path if path.is_absolute() else base / path).resolve(strict=False))
 
 
-def remote_target_fingerprint(remote_target: str) -> str:
-    canonical = canonical_remote_target(remote_target)
+def remote_target_fingerprint(remote_target: str, cwd: Optional[Path] = None) -> str:
+    canonical = canonical_remote_target(remote_target, cwd)
     return "sha256:{}".format(hashlib.sha256(canonical.encode("utf-8")).hexdigest())
 
 
@@ -180,48 +186,51 @@ def run_git(
     isolated_transport: bool = False,
 ) -> subprocess.CompletedProcess:
     env = os.environ.copy()
+    git_context_environment = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
+    isolated_environment = {
+        "GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    }
     for name in list(env):
-        if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} or name.startswith("GIT_CONFIG"):
+        if name in git_context_environment or name.startswith("GIT_CONFIG") or (
+            isolated_transport and (name in isolated_environment or name.startswith(("GIT_SSL_", "GIT_HTTP_")))
+        ):
             env.pop(name, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     temporary = None
     command = ["git", "-C", str(cwd), *args]
     if isolated_transport:
         objects = run_git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+        object_format = run_git(cwd, "rev-parse", "--show-object-format")
+        source_format = object_format.stdout.strip()
         if objects.returncode or not Path(objects.stdout.strip()).is_dir():
-            raise DeliveryError(
-                "FAIL",
-                "git.transport",
-                "无法解析当前 Repo object directory",
-                "修复 Git object database 后重试",
-            )
+            raise DeliveryError("FAIL", "git.transport", "无法解析当前 Repo object directory", "修复 Git object database 后重试")
+        if object_format.returncode or source_format not in {"sha1", "sha256"}:
+            raise DeliveryError("BLOCKED", "git.transport.object-format", "当前 Repo object format 未知或不受支持：{}".format(source_format or "UNKNOWN"), "使用 Git 支持的 sha1 或 sha256 Repo 后重试")
         temporary = tempfile.TemporaryDirectory(prefix="git-delivery-transport-")
         transport_root = Path(temporary.name)
         git_dir = transport_root / "repo.git"
-        (git_dir / "objects").mkdir(parents=True)
-        (git_dir / "refs").mkdir()
-        local_config = git_dir / "config"
         global_config = transport_root / "global.config"
-        (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-        for path, content in ((local_config, "[core]\n\tbare = true\n"), (global_config, "")):
-            descriptor = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                stream.write(content)
+        descriptor = os.open(str(global_config), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(descriptor)
         home = transport_root / "home"
         xdg = transport_root / "xdg"
         home.mkdir()
         xdg.mkdir()
-        env.update(
-            {
-                "GIT_DIR": str(git_dir),
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_SYSTEM": os.devnull,
-                "GIT_CONFIG_GLOBAL": str(global_config),
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects.stdout.strip(),
-                "HOME": str(home),
-                "XDG_CONFIG_HOME": str(xdg),
-            }
+        env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": str(global_config), "HOME": str(home), "XDG_CONFIG_HOME": str(xdg)})
+        initialized = subprocess.run(
+            ["git", "init", "--bare", "--object-format={}".format(source_format), str(git_dir)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            env=env,
+            timeout=30,
         )
+        if initialized.returncode or not (git_dir / "objects").is_dir():
+            raise DeliveryError("BLOCKED", "git.transport.object-format", "无法用源 Repo object format 初始化隔离 bare Repo", "确认当前 Git 支持 --object-format={} 后重试".format(source_format))
+        os.chmod(git_dir / "config", 0o600)
+        env.update({"GIT_DIR": str(git_dir), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects.stdout.strip()})
         command = ["git", *args]
     try:
         return subprocess.run(
@@ -624,12 +633,13 @@ def require_remote(target: Path, remote: str, proofs: List[Dict[str, str]]) -> T
             proofs,
         )
     try:
-        fingerprint = remote_target_fingerprint(targets[0])
+        frozen_target = canonical_remote_target(targets[0], target)
+        fingerprint = remote_target_fingerprint(frozen_target, target)
     except DeliveryError as exc:
         exc.proofs = proofs
         raise
     proof["reference"] = "exit=0; status=PASS; target_count=1; target_fingerprint={}".format(fingerprint)
-    return targets[0], fingerprint
+    return frozen_target, fingerprint
 
 
 def reject_mirror_remote(target: Path, remote: str, proofs: List[Dict[str, str]]) -> None:
