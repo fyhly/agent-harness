@@ -106,14 +106,23 @@ case "$FAIL_MODE:$*" in
 esac
 "$REAL_GIT" "$@"
 status=$?
-if [ "$status" -eq 0 ] && [ "$matched" -eq 1 ]; then exit 42; fi
+if [ "$status" -eq 0 ] && [ "$matched" -eq 1 ]; then
+  if [ -n "$GIT_POST_SUCCESS_SLEEP" ]; then sleep "$GIT_POST_SUCCESS_SLEEP"; fi
+  if [ "$GIT_POST_SUCCESS_FAIL" = "1" ]; then exit 42; fi
+fi
 exit "$status"
 """,
             encoding="utf-8",
         )
         wrapper.chmod(0o755)
         env = os.environ.copy()
-        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "FAIL_MODE": mode})
+        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "FAIL_MODE": mode, "GIT_POST_SUCCESS_FAIL": "1", "GIT_POST_SUCCESS_SLEEP": ""})
+        return env
+
+    def post_success_timeout_env(self, mode: str) -> dict:
+        env = self.post_success_failure_env(mode)
+        env["GIT_POST_SUCCESS_FAIL"] = "0"
+        env["GIT_POST_SUCCESS_SLEEP"] = "31"
         return env
 
     def invoke(
@@ -380,6 +389,45 @@ exit "$status"
             ],
         )
         self.assertIn("禁止盲目重试", failed["next_action"])
+        self.assertEqual(self.invoke("inspect", issue=issue)["status"], "PASS")
+
+    def test_update_ref_timeout_after_side_effect_reports_observed_refs(self) -> None:
+        issue = "ISSUE-007-ref-timeout-reconcile"
+        failed = self.invoke("create", issue=issue, env=self.post_success_timeout_env("update-ref"))
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertEqual(failed["details"]["observed_branch_sha"], self.repo_base_sha)
+        self.assertEqual(failed["details"]["observed_binding_sha"], self.repo_base_sha)
+        self.assertFalse(failed["details"]["target_exists"])
+        self.assertFalse(failed["details"]["worktree_registered"])
+        self.assertEqual(
+            failed["changed_targets"],
+            [
+                "refs/heads/feature/ref-timeout-reconcile@{}".format(self.repo_base_sha),
+                "refs/dsh/issue-bases/feature/ref-timeout-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
+            ],
+        )
+        self.assertTrue(any("timeout=30s" in item["reference"] for item in failed["evidence"]))
+
+    def test_worktree_add_timeout_after_side_effect_reports_path_and_registration(self) -> None:
+        issue = "ISSUE-008-worktree-timeout-reconcile"
+        failed = self.invoke("create", issue=issue, env=self.post_success_timeout_env("worktree-add"))
+        target = str((self.workspace / "worktrees/REQ-001/{}-tiny-service".format(issue)).resolve())
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertEqual(failed["details"]["observed_branch_sha"], self.repo_base_sha)
+        self.assertEqual(failed["details"]["observed_binding_sha"], self.repo_base_sha)
+        self.assertTrue(failed["details"]["target_exists"])
+        self.assertTrue(failed["details"]["worktree_registered"])
+        self.assertEqual(failed["details"]["worktree"], target)
+        self.assertEqual(
+            failed["changed_targets"],
+            [
+                "refs/heads/feature/worktree-timeout-reconcile@{}".format(self.repo_base_sha),
+                "refs/dsh/issue-bases/feature/worktree-timeout-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
+                "worktree-registration:{}".format(target),
+                target,
+            ],
+        )
+        self.assertTrue(any("timeout=30s" in item["reference"] for item in failed["evidence"]))
         self.assertEqual(self.invoke("inspect", issue=issue)["status"], "PASS")
 
     def test_target_kind_is_explicit_and_service_named_workspace_is_unambiguous(self) -> None:

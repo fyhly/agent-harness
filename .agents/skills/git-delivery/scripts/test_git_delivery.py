@@ -248,9 +248,14 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(pushed["details"]["upstream_sha"], sha)
         self.assertEqual(pushed["details"]["remote_sha"], sha)
         self.assertEqual(self.git(self.remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(), sha)
+        self.assertEqual(self.git(self.target, "config", "--get", "branch.{}.remote".format(BRANCH)).stdout.strip(), "origin")
+        self.assertEqual(self.git(self.target, "config", "--get", "branch.{}.merge".format(BRANCH)).stdout.strip(), "refs/heads/{}".format(BRANCH))
+        branch_config = self.git(self.target, "config", "--get-regexp", "^branch\\.{}\\.".format(BRANCH.replace("/", "\\/"))).stdout
+        self.assertNotIn(str(self.remote), branch_config)
         push_sources = [item["source"] for item in pushed["evidence"] if " push " in item["source"]]
         self.assertEqual(len(push_sources), 1)
-        self.assertIn("--set-upstream origin {}:refs/heads/{}".format(BRANCH, BRANCH), push_sources[0])
+        self.assertIn("<frozen-target>", push_sources[0])
+        self.assertNotIn("--set-upstream", push_sources[0])
         self.assertNotIn("--force", " ".join(push_sources))
         self.assertNotIn(" merge ", " ".join(push_sources))
 
@@ -280,9 +285,9 @@ exec "$REAL_GIT" "$@"
         push_result = self.invoke("push", env=self.failing_git_env("push"))
         self.assertEqual(push_result["status"], "FAIL")
         self.assertEqual(push_result["details"]["remote_sha"], after)
-        self.assertEqual(push_result["details"]["upstream_sha"], after)
+        self.assertIsNone(push_result["details"]["upstream_sha"])
         self.assertTrue(any("refs/heads/{}".format(BRANCH) in target for target in push_result["changed_targets"]))
-        self.assertTrue(any(".upstream=" in target for target in push_result["changed_targets"]))
+        self.assertFalse(any(".upstream=" in target for target in push_result["changed_targets"]))
 
     def test_nonzero_after_commit_tree_reports_dangling_object_without_moving_branch(self) -> None:
         before = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
@@ -335,8 +340,9 @@ exec "$REAL_GIT" "$@"
         push_result = self.invoke("push", env=self.delayed_git_env("push"))
         self.assertEqual(push_result["status"], "FAIL")
         self.assertEqual(push_result["details"]["remote_sha"], after)
-        self.assertEqual(push_result["details"]["upstream_sha"], after)
+        self.assertIsNone(push_result["details"]["upstream_sha"])
         self.assertTrue(any("refs/heads/{}".format(BRANCH) in target for target in push_result["changed_targets"]))
+        self.assertFalse(any(".upstream=" in target for target in push_result["changed_targets"]))
         self.assertTrue(any("timeout=30s" in item["reference"] for item in push_result["evidence"]))
 
     def test_push_uses_one_actual_push_target(self) -> None:
@@ -397,16 +403,26 @@ exec "$REAL_GIT" "$@"
             failed["details"]["remote_target_fingerprint"],
             failed["details"]["remote_target_fingerprint_after"],
         )
+        sha = committed["details"]["commit_sha"]
         self.assertEqual(
-            self.git(other_remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(),
-            committed["details"]["commit_sha"],
+            self.git(self.remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(),
+            sha,
         )
-        self.assertTrue(
-            any(
-                failed["details"]["remote_target_fingerprint_after"] in target
-                and "refs/heads/{}".format(BRANCH) in target
-                for target in failed["changed_targets"]
-            )
+        replacement_ref = subprocess.run(
+            ["git", "-C", str(other_remote), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(BRANCH)],
+            check=False,
+        )
+        self.assertEqual(replacement_ref.returncode, 1)
+        self.assertEqual(
+            failed["details"]["remote_target_branch_observations"],
+            [
+                {"fingerprint": failed["details"]["remote_target_fingerprint"], "branch_sha": sha},
+                {"fingerprint": failed["details"]["remote_target_fingerprint_after"], "branch_sha": None},
+            ],
+        )
+        self.assertEqual(
+            failed["changed_targets"],
+            ["{}:refs/heads/{}@{}".format(failed["details"]["remote_target_fingerprint"], BRANCH, sha)],
         )
         serialized = json.dumps(failed, ensure_ascii=False)
         self.assertNotIn(str(other_remote), serialized)

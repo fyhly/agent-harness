@@ -104,12 +104,23 @@ Runbook 路径固定为 `docs/runbooks/<service>-deployment.md`。接入只允�
 记录项目与目标、环境与流水线、部署步骤、部署后验证、回滚与人工边界五部分。缺少可信部署方式时整体
 接入 `BLOCKED`，不创建占位 Runbook，也不执行构建、测试、PR 或部署。
 
-实际开发按 `worktrees/<work-item-id>/<issue-id>-<service>/` 隔离。同一 Work Item、同一 Service
-允许多个 Issue，各自使用 `<type>/<issue-topic>` Branch 和独立 Worktree；`issue-topic` 直接取自
-`ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>` 的语义后缀，不包含 Work Item ID、Issue 序号或
-Service ID。创建、检查和安全清理由
-[Issue Worktree Skill](../../.agents/skills/issue-worktree/SKILL.md) 完成；操作必须幂等，拒绝路径或
-符号链接越界，有未提交变更（dirty）的 Worktree 默认不得清理，且不使用 `--force` 或删除 Branch。
+实际开发按 `worktrees/<work-item-id>/<issue-id>-<target>/` 隔离。`target_kind=service` 指向
+`repos/<service>/`，`target_kind=workspace` 指向 Workspace Repository 根；两者都使用确定性 Branch 与
+独立 Worktree，不保留 Workspace 原生 Git 例外。同一 Work Item、同一目标允许多个 Issue，各自使用
+`<type>/<issue-topic>` Branch；`issue-topic` 直接取自 `ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>`
+的语义后缀，不包含 Work Item ID、Issue 序号或目标 ID。
+
+Issue Worktree 创建 Branch 时同时原子创建
+`refs/dsh/issue-bases/<branch>/<target-kind>/<target-id>/<base-branch>` Binding Ref，把 Base SHA、目标类型和
+目标身份固定为后续 inspect、commit 与 guard 的共同事实来源。历史无 Binding Ref 的 Worktree 必须
+`BLOCKED`，按原始 Base/Target Evidence 迁移或重建；不得猜测绑定或降级到无绑定兼容路径。
+
+创建、检查和安全清理由 [Issue Worktree Skill](../../.agents/skills/issue-worktree/SKILL.md) 完成；操作必须
+幂等，拒绝路径或符号链接越界，有未提交变更（dirty）的 Worktree 默认不得清理，且不使用 `--force` 或
+删除 Branch。Issue Worktree Skill 是 Branch/Binding 创建与 worktree registration reconciliation owner；
+Git Delivery 是 Commit frozen-tree guard 与 Branch `update-ref` compare-and-swap owner。目标 Base 为
+`master` 时，integrated guard 只允许 `work/README.md` 与五类目录 README 进入 exact committed Tree；
+业务分支可跟踪其 Work Item 实例，调用方不得另建手工 guard 或 `/work/*` ignore。
 
 本地闭环固定为：
 

@@ -4,7 +4,7 @@
 
 - 在问题单（Issue）对应的开发边界内按方案（Plan）实现最小正确变更。
 - 同步实现必要测试，执行本地验证，并完成开发者自审（Developer Self Review）。
-- 精确暂存并创建本地 Commit SHA；目标 master 时先通过 master path guard，再把该 SHA 交给独立 Reviewer。
+- 精确暂存并通过 Git Delivery 创建本地 Commit SHA；其 integrated frozen-tree guard 是 master path guard 的唯一执行 owner，再把该 SHA 交给独立 Reviewer。
 - 记录实际变更、偏离方案的原因和可验证证据。
 
 ## 输入

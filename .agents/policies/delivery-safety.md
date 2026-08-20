@@ -12,8 +12,8 @@
 - 实际开发仅位于 `worktrees/<work-item-id>/<issue-id>-<service>/`；
 - 一个 Work Item、同一 Service 可以有多个独立 Issue 和 Worktree；Workspace protocol 目标使用保留的
   `workspace` ID 复用同一 Skill，不允许原生 Git Bootstrap 例外；
-- 目标 Base 为 `master` 时，Commit 前必须通过 Git Delivery 的 executable master path guard：目标 Index
-  只允许 `work/README.md` 和五类目录 README；业务分支允许跟踪 Work Item 实例；
+- 目标 Base 为 `master` 时，Git Delivery 必须以 integrated frozen-tree master path guard 作为唯一执行 owner：
+  exact staged Tree 只允许 `work/README.md` 和五类目录 README；业务分支允许跟踪 Work Item 实例；
 - 禁止直接修改默认分支，禁止 Force Push，禁止跨 Issue 混入无关修改。
 
 ## Worktree 安全

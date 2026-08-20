@@ -668,6 +668,92 @@ def read_upstream(
     return state
 
 
+def ensure_upstream_after_url_push(
+    target: Path,
+    branch: str,
+    remote: str,
+    local_sha: str,
+    upstream_before: Dict[str, object],
+    proofs: List[Dict[str, str]],
+) -> Tuple[Dict[str, object], List[str]]:
+    changed: List[str] = []
+    tracking_ref = "refs/remotes/{}/{}".format(remote, branch)
+    tracking_before = run_git(target, "rev-parse", "--verify", "{}^{{commit}}".format(tracking_ref))
+    if tracking_before.returncode not in (0, 128):
+        raise DeliveryError("FAIL", tracking_ref, "无法读取本地 Remote Tracking Ref", "修复本地 Git Ref 后先 inspect", proofs)
+    previous_tracking_sha = tracking_before.stdout.strip().lower() if tracking_before.returncode == 0 else None
+    if previous_tracking_sha != local_sha:
+        updated = run_git(
+            target,
+            "update-ref",
+            tracking_ref,
+            local_sha,
+            previous_tracking_sha or ("0" * len(local_sha)),
+            reconcile_timeout=True,
+        )
+        tracking_after = run_git(target, "rev-parse", "--verify", "{}^{{commit}}".format(tracking_ref))
+        observed_tracking_sha = tracking_after.stdout.strip().lower() if tracking_after.returncode == 0 else None
+        proofs.append(
+            evidence(
+                "命令输出",
+                "git update-ref refs/remotes/<remote>/<deterministic> <verified-remote-sha> <old>",
+                "exit={}; observed={}".format(updated.returncode, observed_tracking_sha or "ABSENT"),
+                "以 compare-and-swap 同步并回读 Frozen Target 的本地 Remote Tracking Ref",
+            )
+        )
+        if observed_tracking_sha != previous_tracking_sha:
+            changed.append("{}@{}".format(tracking_ref, observed_tracking_sha or "ABSENT"))
+        if updated.returncode or observed_tracking_sha != local_sha:
+            raise DeliveryError(
+                "FAIL",
+                tracking_ref,
+                "Push 已成功，但本地 Remote Tracking Ref 更新失败、超时或回读不一致",
+                "保留远端 SHA，依据回读状态修复本地 Tracking Ref；不得盲目重试 Push",
+                proofs,
+                changed_targets=changed,
+            )
+
+    if upstream_before["status"] == "UNSET":
+        configured = run_git(
+            target,
+            "branch",
+            "--set-upstream-to={}/{}".format(remote, branch),
+            branch,
+            reconcile_timeout=True,
+        )
+        proofs.append(
+            evidence(
+                "命令输出",
+                "git branch --set-upstream-to=<remote>/<deterministic> <deterministic>",
+                "exit={}; output=<redacted>".format(configured.returncode),
+                "URL Push 成功后配置原 Remote Tracking Branch；未写入 Push Target URL",
+            )
+        )
+    else:
+        configured = subprocess.CompletedProcess([], 0, "", "")
+
+    upstream_after = read_upstream(target, branch, remote, proofs)
+    if upstream_after != upstream_before:
+        changed.append(
+            "branch.{}.upstream={}/{}@{}".format(
+                branch,
+                upstream_after.get("remote") or "UNSET",
+                upstream_after.get("branch") or "UNSET",
+                upstream_after.get("sha") or "ABSENT",
+            )
+        )
+    if configured.returncode or upstream_after["status"] != "MATCH" or upstream_after["sha"] != local_sha:
+        raise DeliveryError(
+            "FAIL",
+            branch,
+            "Push 已成功，但本地 Branch Upstream 配置失败、超时或回读不一致",
+            "保留远端 SHA 与本地状态，修复 Upstream 后先 inspect；不得盲目重试 Push",
+            proofs,
+            changed_targets=changed,
+        )
+    return upstream_after, changed
+
+
 def read_remote_refs(
     target: Path,
     remote: str,
@@ -933,16 +1019,15 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
         "--no-atomic",
         "--no-push-option",
         "--porcelain",
-        "--set-upstream",
-        remote,
+        remote_target,
         refspec,
     )
     proc = run_git(target, *push_args, remote_action=True, reconcile_timeout=True)
     proofs.append(
         evidence(
             "外部能力结果",
-            "git -C {} <isolated-push-config> push <negative-safety-flags> --set-upstream {} {}".format(
-                target, remote, refspec
+            "git -C {} <isolated-push-config> push <negative-safety-flags> <frozen-target> {}".format(
+                target, refspec
             ),
             "exit={}; {}output=<redacted>; pre_target_fingerprint={}".format(
                 proc.returncode,
@@ -978,7 +1063,7 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
     changed_refs = set()
     after_sha: Optional[str] = None
     if after_refs is not None:
-        changed.extend(changed_remote_targets(remote, before_refs, after_refs))
+        changed.extend(changed_remote_targets(remote_target_fingerprint_before, before_refs, after_refs))
         changed_refs = {
             ref for ref in set(before_refs) | set(after_refs) if before_refs.get(ref) != after_refs.get(ref)
         }
@@ -1029,10 +1114,6 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
                     "branch_sha": changed_target_sha,
                 }
             )
-            if changed_target_sha == local_sha:
-                changed.append(
-                    "{}:{}@{}".format(details["remote_target_fingerprint_after"], branch_ref, local_sha)
-                )
         except DeliveryError as exc:
             observation_errors.append(exc)
     details["remote_target_branch_observations"] = target_observations
@@ -1087,12 +1168,32 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
             changed_targets=changed,
             details=details,
         )
-    if after_sha != local_sha or upstream_after["status"] != "MATCH" or upstream_after["sha"] != local_sha:
+    if after_sha != local_sha:
         raise DeliveryError(
             "FAIL",
             "remote.{}".format(remote),
-            "Push 返回成功，但本地、Upstream 或真实远端 SHA 不一致",
+            "Push 返回成功，但本地与 Frozen Target 的真实远端 SHA 不一致",
             "保留全部 SHA Evidence 并进入 Troubleshooting；禁止 Force Push",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+    try:
+        upstream_after, upstream_changes = ensure_upstream_after_url_push(
+            target, branch, remote, local_sha, upstream_after, proofs
+        )
+    except DeliveryError as exc:
+        exc.changed_targets = changed + exc.changed_targets
+        exc.details = details
+        raise
+    changed.extend(upstream_changes)
+    details.update({"upstream": upstream_after, "upstream_sha": upstream_after["sha"]})
+    if upstream_after["status"] != "MATCH" or upstream_after["sha"] != local_sha:
+        raise DeliveryError(
+            "FAIL",
+            branch,
+            "Frozen Target Push 成功，但本地 Upstream 回读不一致",
+            "保留远端 SHA 与本地配置 Evidence 并进入 Troubleshooting；禁止重复 Push",
             proofs,
             changed_targets=changed,
             details=details,

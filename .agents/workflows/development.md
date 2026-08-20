@@ -31,8 +31,8 @@
    错误处理、迁移、回滚、文档和敏感信息。
 8. 本地检查与开发者自审通过后，将验证命令、退出状态、必要输出、自审结果和剩余风险写回对应
    Issue/Plan 与父 Work Item，并产生 `LOCAL_READY`。
-9. Developer 精确暂存；目标 Base 为 `master` 时先运行 master path guard，再用 Git Delivery 创建本地
-   Commit SHA 并交给 Independent Reviewer。Review `APPROVED` 前不 Push、不触发 required CI 或 Formal
+9. Developer 精确暂存后用 Git Delivery 创建本地 Commit SHA；Git Delivery 是 frozen-tree master path
+   guard 的唯一执行 owner。随后将 SHA 交给 Independent Reviewer；Review `APPROVED` 前不 Push、不触发 required CI 或 Formal
    Testing；通过后才 Push 同一 SHA 并进入这些后续 Gate。
 
 Main Agent 只编排、分派和检查 Gate，不执行代码、协议、模板或测试等实现写入；没有独立 Developer 时

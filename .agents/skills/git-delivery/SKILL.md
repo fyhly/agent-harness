@@ -119,12 +119,14 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
   再用 `git commit-tree` 创建单父 Commit，并以带旧 HEAD 的 `git update-ref` compare-and-swap 原子推进
   Branch。存在 unstaged、untracked、冲突或空 Index 时 `BLOCKED`；冻结后 Index 改变不能改变 Commit Tree。
 - `push`：要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的 Remote，以及无法确认或等于
-  目标 Branch 的远端默认分支；通过命令级负向选项关闭 all、tags、follow-tags、prune、delete、
-  force、递归 Submodule、签名和 Push Option，只向唯一实际 Push Target 执行同名 Branch 的
-  `--porcelain --set-upstream` Push。动作前后用 `ls-remote
-  --refs` 比较真实 Ref 快照，再验证本地、Upstream 与目标 Branch SHA；额外 Branch 或 Tag 变化为
-  `FAIL`，`refs/pull/**` 等 Provider 管理命名空间的变化只记录而不归因于客户端。相同 SHA 的重复 Push
-  为幂等 `PASS`。
+  目标 Branch 的远端默认分支；preflight 解析并冻结唯一实际 Push Target URL，通过命令级负向选项关闭
+  all、tags、follow-tags、prune、delete、force、递归 Submodule、签名和 Push Option，只向该冻结 URL
+  执行同名 Branch 的 `--porcelain` Push，不再以可变 Remote 名作为写目标。动作后重新解析 Remote 指纹，
+  并用 `ls-remote --refs` 分别回读冻结 Target 与任何替换 Target；Target 被替换时整体 `FAIL`，替换 Target
+  只读且不得收到写入。URL Push 成功且 Target 未变时，如 Upstream 未建立，则只配置原 Remote 名与同名
+  Tracking Branch，并以 compare-and-swap 同步已验证 SHA 后回读；Remote URL 不写入 Branch 配置。额外
+  Branch 或 Tag 变化为 `FAIL`，`refs/pull/**` 等 Provider 管理命名空间的变化只记录而不归因于客户端。
+  相同 SHA 的重复 Push 为幂等 `PASS`。
 
 `commit` 或 `push` 命令返回非零或超时时仍必须尽力回读实际 HEAD、Remote 和 Upstream，按前后差异
 填写 `changed_targets`；后置状态不完整时不得盲目重试或声称未产生副作用。
@@ -184,11 +186,11 @@ details:
 - 只读取固定 Repo、Worktree 和 Git 元数据；`commit` 只更新确定性本地 Branch，`push` 只更新显式
   Remote 上的同名 Branch 及其匹配 Upstream。
 - 拒绝路径穿越、符号链接越界、错误 Repo / Branch / Worktree 登记、dirty Repo 基准、错误 Upstream
-  和不明确目标；实际 Push URL 必须唯一，读取与写入必须指向同一 Target；不直接修改
+  和不明确目标；实际 Push URL 必须唯一，写入只使用 preflight 冻结 Target；不直接修改
   `repos/<service>/` 内容。
-- 只对移除凭据后的 Push Target 计算稳定 SHA-256 指纹，不输出 URL；Push 后重新解析 Remote，指纹
-  变化或无法确认时返回 `FAIL` / `BLOCKED`，同时对前后两个已解析 Target 尽力回读目标 Branch SHA，
-  不因 Remote 名相同遗漏实际写入目标。
+- 只对移除凭据后的 Push Target 计算稳定 SHA-256 指纹；日志、JSON 和异常不输出 URL，只输出指纹。
+  Push 后重新解析 Remote，指纹变化或无法确认时返回 `FAIL` / `BLOCKED`，同时分别回读冻结 Target 与
+  替换 Target 的目标 Branch SHA；替换 Target 永远只读，不因 Remote 名相同把写入重定向过去。
 - 不提供或执行 Amend、Merge、Rebase、History Rewrite、Force Push、Branch 删除、PR、CI 或部署。
   不使用 `--force`，也不以其他 Refspec 覆盖远端历史。
 - `inspect` 无副作用；`push` 对同一 SHA 幂等；`commit` 成功后不得盲目重试。相同精确目标的写动作

@@ -10,8 +10,8 @@
 - `master` 只跟踪通用 Agent Harness 规范，不跟踪任何真实 Work Item。
 - `feature/<business-id>` 业务分支跟踪该业务的 Work Item、Service 和 Runbook，并持续合入 `master` 的通用规范。
 - 不得把业务分支整体反向合回 `master`；向 `master` 交付通用规范时必须排除 `work/` 下的真实实例。
-- 业务分支跟踪 `work/` 的 Git path guard 将由 `update-development-git-rules` 与 master guard 同一变更启用；
-  在该变更落地前保留现有 `/work/*` 忽略规则，不在本 Issue 提前移除。
+- Git Delivery 的 integrated frozen-tree guard 保护以 `master` 为 Base 的 Workspace Commit，阻止真实
+  Work Item 实例进入 `master`；业务分支可正常跟踪本业务的 `work/` 实例，无需 `/work/*` ignore。
 
 ## 五类且仅五类
 
