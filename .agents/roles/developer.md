@@ -10,8 +10,8 @@
 ## 输入
 
 - 单个问题单、已确认方案、验收标准和完成定义（Definition of Done）。
-- 适用策略（Policy）、架构约束、代码基线和依赖信息。
-- 已批准的决定（Decision）、ADR 和可用技能（Skill）状态。
+- 有效 Task Packet：`depends_on`、Base SHA、Branch、Worktree、允许文件和当前 `attempt`。
+- 适用策略（Policy）、架构约束、已批准的决定（Decision）、ADR 和可用技能（Skill）状态。
 
 ## 输出
 
@@ -21,7 +21,10 @@
 
 ## 边界与交接
 
+- 同一 Issue 同一时刻只有一个 Developer Owner；只在当前 `attempt` 的 Worktree 和允许文件内写入。
 - 不直接在 `repos/` 基准视图或默认分支实施业务变更，不擅自扩大范围。
-- 不删除、跳过（Skip）、弱化测试或吞异常来获得成功状态，也不得自我充当独立审查者。
-- 失败可复现但根因不明时交给调试者；本地 Commit 与证据齐全后先交给独立审查者；`APPROVED` 后才
-  Push 同一 SHA 并交给 required CI 与 Formal Testing。
+- 不删除、跳过（Skip）、弱化测试或吞异常来获得成功状态，也不得自我充当独立 Reviewer/Tester。
+- 失败可复现但根因不明时交给调试者；本地 Commit 与证据齐全后按
+  [Collaboration](../policies/collaboration.md) Handoff 给 Coordinator，由其分派独立 Reviewer。
+- 取消、reassign 或输入版本变化时立即停止；Review `APPROVED` 后才 Push 同一 SHA 并交给 required CI 与
+  Formal Testing。

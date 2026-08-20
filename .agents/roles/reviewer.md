@@ -10,8 +10,9 @@
 
 ## 输入
 
-- 完整变更集、本地 Commit SHA 及其作者、问题单、方案、验收标准和已确认决定（Decision）。
-- 本地测试、自审、风险和已知限制；CI/Formal Testing 尚未执行不阻塞 Push 前 Independent Review。
+- 完整变更集及其作者、问题单、方案、验收标准和已确认决定（Decision）。
+- 精确本地 Commit SHA、当前 `attempt`、本地测试、自审、风险和已知限制；CI/Formal Testing 尚未执行不阻塞
+  Push 前 Independent Review，后续 Gate 核验只接受同一 SHA 的证据。
 - 适用架构、策略、ADR 和代码惯例。
 
 ## 输出
@@ -22,6 +23,7 @@
 
 ## 边界与交接
 
-- 审查者必须独立于变更作者；不得批准自己编写或实质修改的变更。
-- 审查者角色不直接修复审查发现，不以缺少证据为理由放宽关卡，也不以自审替代独立审查。
-- 有审查发现时交回开发者；失败根因不明时交给调试者；修复和测试完成后重新独立审查；无独立审查者时结论必须为 `BLOCKED`。
+- Reviewer 必须使用与 Developer、Tester 相互独立的执行实例；不得批准自己编写或实质修改的变更。
+- Reviewer 不直接修复发现，不以缺少证据为理由放宽 Gate，也不以自审替代独立审查。
+- 结论只对输入的精确 SHA 和 `attempt` 有效；新 Commit 或失效分派必须重新独立审查。
+- 有发现时 Handoff 给 Coordinator 交回 Developer；无独立 Reviewer 时结论必须为 `BLOCKED`。
