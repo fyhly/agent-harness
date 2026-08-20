@@ -101,7 +101,7 @@ inputs:
     type: reviewer + verdict + reviewed SHA + attempt + receipt path
     required: push 为 true
     source: 当前 Independent Review 与父 Work Item Evidence owner
-    validation: reviewer 匹配安全 identity 字符集；verdict 精确 APPROVED；reviewed SHA 等于当前 HEAD；attempt 为正整数；receipt realpath 精确为 work/<type>/<work-item>/reviews/<issue>/attempt-<attempt>-<sha>.json，evidence 为非空且无空白项的字符串列表
+    validation: reviewer 匹配安全 identity 字符集；verdict 精确 APPROVED；reviewed SHA 等于当前 HEAD；attempt 为正整数；receipt 只接受下述精确相对或绝对 canonical 字面形式且路径组件均非 symlink，evidence 为非空且无空白项的字符串列表
     sensitive: false
 ```
 
@@ -130,8 +130,11 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
   Workspace `master` 的冻结 Tree 还必须保留 generic schema 与精确空 `services: {}`，并拒绝任何 tracked
   `docs/runbooks/*-deployment.md`；generic README/provider docs 允许。
 - `push`：在该 Push 动作触达任何 Remote 读取或写入前，必须机械消费当前父 Work Item 的 structured Review
-  receipt。receipt realpath 必须精确位于由 Work Item 前缀映射出的
-  `work/<requirements|bugs|incidents|tech-debt|maintenance>/<work-item>/reviews/<issue>/attempt-<attempt>-<sha>.json`；
+  receipt。路径只接受由 typed Work Item、精确 Issue、attempt 和 SHA 推导出的字面值：相对形式必须精确为
+  `work/<requirements|bugs|incidents|tech-debt|maintenance>/<work-item>/reviews/<issue>/attempt-<attempt>-<sha>.json`，
+  绝对形式必须精确为该相对路径拼到 real canonical `workspace-root` 后的绝对路径；拒绝 `.`/`..`、重复分隔符、
+  其他 lexical alias、越界绝对路径及 resolve 前不匹配。`work/` 必须位于 canonical Workspace 内，并以 `lstat`
+  拒绝从 `work/`、类型、Work Item、`reviews/`、Issue 目录到最终文件的任一现存 symlink 组件。
   `evidence_owner=work-item`、完整 Work Item/Issue、安全非空 Reviewer identity、`APPROVED`、当前精确 HEAD SHA、
   正整数 attempt 和非空且无空白项的 Evidence 字符串列表必须与显式输入一致。缺少这些输入的历史 unrestricted
   push 调用一律 `BLOCKED` 并要求迁移；

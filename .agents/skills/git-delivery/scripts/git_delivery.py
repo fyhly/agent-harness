@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1097,20 +1098,29 @@ def validate_review_authorization(target: Path, reviewer: Optional[str], verdict
     workspace = target.parents[2].resolve()
     work_item = str(details["work_item"])
     issue = str(details["issue"])
-    owner_root = (workspace / "work" / WORK_ITEM_DIRS[work_item.split("-", 1)[0]] / work_item).resolve(strict=False)
-    expected_receipt = owner_root / "reviews" / issue / "attempt-{}-{}.json".format(int(attempt), reviewed_sha)
-    raw = Path(receipt_path)
-    supplied = raw if raw.is_absolute() else workspace / raw
+    relative_receipt = Path("work") / WORK_ITEM_DIRS[work_item.split("-", 1)[0]] / work_item / "reviews" / issue / "attempt-{}-{}.json".format(int(attempt), reviewed_sha)
+    expected_receipt = workspace / relative_receipt
+    if receipt_path not in {str(relative_receipt), str(expected_receipt)}:
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 路径不是当前 Work Item/Issue/attempt/SHA 的精确 canonical 字面路径", "仅使用精确相对路径 {} 或精确绝对路径 {}".format(relative_receipt, expected_receipt), proofs, details=details)
+    work_root = workspace / "work"
+    if not inside(workspace, work_root) or not inside(workspace, expected_receipt):
+        raise DeliveryError("BLOCKED", "review_receipt", "Workspace work/ 或 Review receipt 越过 canonical Workspace 边界", "修复 Workspace 布局后重试", proofs, details=details)
+    parts = relative_receipt.parts
+    for component in (workspace / Path(*parts[:index]) for index in range(1, len(parts) + 1)):
+        try:
+            metadata = os.lstat(component)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise DeliveryError("BLOCKED", "review_receipt", "无法 lstat Review receipt canonical 路径组件", "修复父 Work Item receipt 路径后重试", proofs, details=details) from exc
+        if stat.S_ISLNK(metadata.st_mode):
+            raise DeliveryError("BLOCKED", "review_receipt", "Review receipt canonical 路径不得包含符号链接：{}".format(component), "移除 work/ 至 receipt 文件间的全部符号链接", proofs, details=details)
     try:
-        receipt = supplied.resolve(strict=True)
+        receipt = expected_receipt.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
         raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 不存在或 realpath 无法解析", "提供父 Work Item canonical review receipt", proofs, details=details) from exc
-    if receipt != expected_receipt or supplied.is_symlink() or not receipt.is_file():
+    if receipt != expected_receipt or not receipt.is_file():
         raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 必须是父 Work Item 下 Issue/attempt/SHA 专属的 canonical 普通 JSON 文件", "使用 work/<type>/<work-item>/reviews/<issue>/attempt-<attempt>-<sha>.json", proofs, details=details)
-    try:
-        receipt.relative_to(owner_root)
-    except ValueError as exc:
-        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt realpath 不属于精确父 Work Item", "将 receipt 写入当前 Work Item canonical 路径", proofs, details=details) from exc
     try:
         payload = json.loads(receipt.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
