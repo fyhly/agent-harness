@@ -300,6 +300,34 @@ exit "$status"
         self.git(target, "switch", expected)
         self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "PASS")
 
+    def test_full_identity_prevents_cross_work_item_branch_inheritance(self) -> None:
+        first = self.invoke("create", work_item="REQ-010", issue="ISSUE-010-shared-topic")
+        self.assertEqual(first["status"], "PASS")
+        self.assertEqual(self.invoke("cleanup", work_item="REQ-010", issue="ISSUE-010-shared-topic")["status"], "PASS")
+        second = self.invoke("create", work_item="REQ-011", issue="ISSUE-011-shared-topic")
+        self.assertEqual(second["status"], "BLOCKED")
+        self.assertIn("身份", second["error"]["cause"])
+
+    def test_legacy_topic_binding_blocks_until_clean_cleanup_retires_it(self) -> None:
+        work_item = "REQ-020"
+        issue = "ISSUE-020-legacy-topic"
+        branch = "feature/legacy-topic"
+        target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
+        target.parent.mkdir()
+        self.git(self.repo, "worktree", "add", "-b", branch, str(target), self.repo_base_sha)
+        legacy = "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch)
+        self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
+        self.assertEqual(self.invoke("inspect", work_item=work_item, issue=issue)["status"], "BLOCKED")
+        self.assertEqual(self.invoke("create", work_item=work_item, issue=issue)["status"], "BLOCKED")
+        cleaned = self.invoke("cleanup", work_item=work_item, issue=issue)
+        self.assertEqual(cleaned["status"], "PASS")
+        self.assertEqual(cleaned["details"]["binding_mode"], "LEGACY_TOPIC_ONLY")
+        self.assertNotEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch)], check=False).returncode, 0)
+        self.assertEqual(self.invoke("cleanup", work_item=work_item, issue=issue)["status"], "PASS")
+        recreated = self.invoke("create", work_item=work_item, issue=issue)
+        self.assertEqual(recreated["status"], "PASS")
+        self.assertEqual(recreated["details"]["binding_mode"], "IDENTITY_BOUND")
+
     def test_all_branch_mappings_and_unbounded_sequence(self) -> None:
         mappings = {
             "REQ": "feature",
@@ -338,7 +366,15 @@ exit "$status"
         advanced = self.git(self.repo, "rev-parse", "HEAD").stdout.strip()
         self.assertEqual(self.invoke("inspect")["status"], "PASS")
         self.assertEqual(self.invoke("inspect", base_sha=advanced)["status"], "BLOCKED")
-        binding = "refs/dsh/issue-bases/feature/deliver-story/service/tiny-service/main"
+        binding = "refs/dsh/issue-bases/REQ-001/ISSUE-001-deliver-story/feature/deliver-story/service/tiny-service/main"
+        legacy = "refs/dsh/issue-bases/feature/deliver-story/service/tiny-service/main"
+        self.git(self.repo, "update-ref", binding, advanced)
+        self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
+        mismatched = self.invoke("cleanup")
+        self.assertEqual(mismatched["status"], "BLOCKED")
+        self.assertIn("身份绑定存在", mismatched["error"]["cause"])
+        self.git(self.repo, "update-ref", binding, self.repo_base_sha)
+        self.git(self.repo, "update-ref", "-d", legacy)
         self.git(self.repo, "update-ref", "-d", binding)
         self.assertEqual(self.invoke("inspect")["status"], "BLOCKED")
 
@@ -348,7 +384,7 @@ exit "$status"
         issue = "ISSUE-004-base-race"
         failed = self.invoke("create", issue=issue, env=self.base_race_env(alternate))
         self.assertEqual(failed["status"], "FAIL")
-        for ref in ("refs/heads/feature/base-race", "refs/dsh/issue-bases/feature/base-race/service/tiny-service/main"):
+        for ref in ("refs/heads/feature/base-race", "refs/dsh/issue-bases/REQ-001/ISSUE-004-base-race/feature/base-race/service/tiny-service/main"):
             checked = subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", ref], check=False)
             self.assertEqual(checked.returncode, 1)
         self.assertEqual(failed["changed_targets"], [])
@@ -365,7 +401,7 @@ exit "$status"
             failed["changed_targets"],
             [
                 "refs/heads/feature/ref-reconcile@{}".format(self.repo_base_sha),
-                "refs/dsh/issue-bases/feature/ref-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
+                "refs/dsh/issue-bases/REQ-001/ISSUE-005-ref-reconcile/feature/ref-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
             ],
         )
         self.assertIn("禁止盲目重试", failed["next_action"])
@@ -383,7 +419,7 @@ exit "$status"
             failed["changed_targets"],
             [
                 "refs/heads/feature/worktree-reconcile@{}".format(self.repo_base_sha),
-                "refs/dsh/issue-bases/feature/worktree-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
+                "refs/dsh/issue-bases/REQ-001/ISSUE-006-worktree-reconcile/feature/worktree-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
                 "worktree-registration:{}".format(target),
                 target,
             ],
@@ -403,7 +439,7 @@ exit "$status"
             failed["changed_targets"],
             [
                 "refs/heads/feature/ref-timeout-reconcile@{}".format(self.repo_base_sha),
-                "refs/dsh/issue-bases/feature/ref-timeout-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
+                "refs/dsh/issue-bases/REQ-001/ISSUE-007-ref-timeout-reconcile/feature/ref-timeout-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
             ],
         )
         self.assertTrue(any("timeout=30s" in item["reference"] for item in failed["evidence"]))
@@ -422,7 +458,7 @@ exit "$status"
             failed["changed_targets"],
             [
                 "refs/heads/feature/worktree-timeout-reconcile@{}".format(self.repo_base_sha),
-                "refs/dsh/issue-bases/feature/worktree-timeout-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
+                "refs/dsh/issue-bases/REQ-001/ISSUE-008-worktree-timeout-reconcile/feature/worktree-timeout-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
                 "worktree-registration:{}".format(target),
                 target,
             ],

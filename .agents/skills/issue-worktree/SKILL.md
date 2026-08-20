@@ -84,7 +84,7 @@ workspace: Repo=<workspace-root>/；Worktree=.../<issue>-workspace/
 service:   Repo=repos/<service>/；Worktree=.../<issue>-<service>/
 service ID workspace: Repo=repos/workspace/；Worktree=.../<issue>-service-workspace/
 Branch:    <type>/<issue-topic>
-Binding:   refs/dsh/issue-bases/<branch>/<target-kind>/<target-id>/<base-branch>
+Binding:   refs/dsh/issue-bases/<full-work-item-id>/<full-issue-id>/<branch>/<target-kind>/<target-id>/<base-branch>
 ```
 
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
@@ -115,15 +115,19 @@ details: 已解析的 Repo、Worktree、Branch、HEAD 与 clean 状态；不适�
 
 - 只读取显式 `target_kind` 映射的目标 Repo 与 Git 元数据；只创建或移除固定 Worktree、映射 Branch 和
   namespaced Base Binding Ref。Branch 与 Binding Ref 在一次 `git update-ref --stdin` 事务中创建。
-- `create` 从完整 Base SHA 创建，且当时 Base Branch 必须精确指向它；`inspect`/`cleanup` 验证绑定 Ref 与
-  ancestry，但允许 Base Branch 后续正常前进。
+- `create` 从完整 Base SHA 创建，并把不可变完整 Work Item ID、完整 Issue ID、Branch、Target、Base Branch/SHA
+  一起写入 identity-bound Ref；`create`/`inspect`/identity-bound `cleanup` 均验证该身份和 ancestry，允许 Base
+  Branch 后续正常前进。
 - 目标 Repo 必须是具有真实 `.git/` 目录的独立、干净 Git 基准 Worktree；不得是 linked worktree、
   Submodule 或符号链接。
 - `repos/`、`worktrees/`、Work Item 目录和目标路径解析后必须留在 Workspace 内；拒绝 `..`、
   绝对标识覆盖、路径碰撞和符号链接越界。
 - `create` 与 `cleanup` 幂等；同一 Work Item、同一 Target 的不同 Issue 使用独立 Branch 和路径。
-- `cleanup` 先检查 tracked、staged 与 untracked 变更；dirty 时返回 `BLOCKED`，从不使用 `--force`，
-  从不删除 Branch，也不运行覆盖面更大的 `worktree prune`。
+- `cleanup` 先检查 tracked、staged 与 untracked 变更；dirty 时返回 `BLOCKED`，从不使用 `--force` 或
+  `worktree prune`。Identity-bound cleanup 保留 Branch；旧 topic-only 绑定的 `create`/复用/`inspect` 一律
+  `BLOCKED`，唯一迁移路径是 cleanup 精确 clean registered Worktree：它不声称旧身份，原子把旧 Branch/Base
+  存入 `refs/dsh/retired-topic-bindings/**`、释放 Branch 名，随后 `create` 生成新的 identity-bound Ref。路径缺失、
+  dirty、登记冲突或退休 Ref 冲突均保持 `BLOCKED`，不得猜测或覆盖。
 - 同一精确目标的写动作必须由调用方串行化；不同 Issue 可独立执行。`update-ref` 或 `worktree add` 非零/
   超时时回读 Branch、Binding Ref、worktree registration 与目标路径，在 `changed_targets` 中分别报告每项已观察副作用，并要求
   依据 observed 状态恢复，禁止盲目重试。

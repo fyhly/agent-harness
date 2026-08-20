@@ -30,8 +30,10 @@ ID、Issue 日期/序号和 Target ID 只决定归属与路径，不进入 Branc
 
 1. 创建、检查和安全清理由 [Issue Worktree Skill](../.agents/skills/issue-worktree/SKILL.md) 执行；
    Service Target 的 `repos/<service>/` 仅为基准，不直接开发；Workspace Target 指向外层 Workspace Repository。
-2. 相同输入重复创建必须幂等：目标已正确关联时返回现状，不建立重复 Worktree、Branch 或 Binding Ref。
+2. 相同输入重复创建必须幂等；Binding Ref 必须同时包含完整 Work Item ID、完整 Issue ID、Branch、Target 和
+   Base。不同 Work Item 即使 type/topic/target/base 相同也不得继承 Branch。
 3. 目标路径必须解析在 `worktrees/` 内；包含路径穿越或经符号链接越界时拒绝执行。
-4. 清理默认拒绝有未提交变更（dirty）、未登记或关联不一致的 Worktree；只移除已确认安全的
-   Worktree，禁止 `--force`，也不删除 Branch。
+4. 清理默认拒绝 dirty、未登记或关联不一致的 Worktree，禁止 `--force`。正常身份绑定保留 Branch；旧
+   topic-only 绑定的 create/inspect/commit 均阻塞，cleanup 只可移除精确 clean registered Worktree，并把旧
+   Branch/Base 归档到退休 Ref 后释放 Branch 名，随后重新 create 身份绑定。
 5. 外层 [`.gitignore`](../.gitignore) 忽略运行时 Worktree，只跟踪本说明文件。

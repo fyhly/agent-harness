@@ -63,7 +63,7 @@
 - 决定或 ADR：`<相对链接或 NONE>`
 - Local Verify：`<命令、结果与时间或 NOT_RUN>`
 - Commit：`<完整 SHA 或 NOT_CREATED>`
-- Independent Review：`<Reviewer、决定、Head SHA、阻塞项和复审证据或 NOT_RUN>`
+- Independent Review：`<Reviewer、APPROVED|CHANGES_REQUESTED|BLOCKED、Head SHA、attempt、Work Item receipt 路径、证据或 NOT_RUN>`
 - Push：`<Remote、Branch、远端 SHA、时间、结果或 NOT_RUN>`
 - PR / CI：`<编号、URL、Head SHA、Provider Evidence 或 NOT_RUN>`
 - Formal Testing：`<Tester、Head SHA、命令/结果引用或 NOT_RUN>`

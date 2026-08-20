@@ -9,7 +9,7 @@
 - 目标日期：`<YYYY-MM-DD 或 UNKNOWN>`
 - 包含的问题单：`<相对链接列表>`
 
-元数据“状态”与文末“最终状态”是同一当前值，必须同步更新；证据未完整前保持 `BLOCKED`。
+元数据“状态”是 Release 唯一权威生命周期状态；下文只记录 Gate 与 Evidence，证据未完整前保持 `BLOCKED`。
 
 ## 范围
 
@@ -163,8 +163,8 @@ Provider 未调用且没有动作成功结果。
 
 ## 结果
 
-- 最终状态：`<RELEASED|ROLLED_BACK|FAIL|BLOCKED>`
-- 证据摘要：`<引用列表>`
+- 最终 Gate 结论：`<PASS|FAIL|BLOCKED>`
+- 对应权威状态 Evidence：`<支持元数据状态的引用列表>`
 - 后续问题单：`<相对链接或 NONE>`
 
 `ROLLED_BACK` 表示已验证恢复，不等于 `RELEASED`。

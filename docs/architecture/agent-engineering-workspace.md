@@ -70,6 +70,9 @@ agent-harness/
 - Skill：定义具体能力的执行契约。
 
 协议只描述可验证的推进条件。依赖外部 Provider 的动作在未配置时必须返回 `NOT_CONFIGURED` 或 `BLOCKED`，不得伪造成功。
+Main Agent 在 Intake、Requirement Delivery 与 Planning 等实施前阶段可按相应 Role 契约撰写和协调正式产物，
+不要求另设独立作者；一旦某 Issue 进入 Implementation Delivery，Main Agent 只承担 Coordinator，除编排/
+调度状态记录外不得写代码、测试、协议、模板或实现所需文档，实际写入必须由唯一 Developer Owner 完成。
 
 ## 5. 系统知识与 Work Item 模型
 
@@ -116,16 +119,19 @@ Incident、Tech Debt、Maintenance 和旧 Requirement 从 `ISSUE-<至少三位�
 Work Item ID、Issue 日期/序号和目标 ID 均不进入 Branch 名。
 
 Issue Worktree 创建 Branch 时同时原子创建
-`refs/dsh/issue-bases/<branch>/<target-kind>/<target-id>/<base-branch>` Binding Ref，把 Base SHA、目标类型和
-目标身份固定为后续 inspect、commit 与 guard 的共同事实来源。历史无 Binding Ref 的 Worktree 必须
-`BLOCKED`，按原始 Base/Target Evidence 迁移或重建；不得猜测绑定或降级到无绑定兼容路径。
+`refs/dsh/issue-bases/<full-work-item-id>/<full-issue-id>/<branch>/<target-kind>/<target-id>/<base-branch>`
+Binding Ref，把不可变完整 Work Item/Issue 身份、Base SHA、Branch 和 Target 固定为 create、inspect、commit
+handoff、cleanup 与 guard 的共同事实来源。历史 topic-only Binding 的 create/复用/inspect/commit 均
+`BLOCKED`；只可 cleanup 精确 clean registered Worktree，不声称旧身份，并原子退休旧 Branch/Base Ref 后
+重新 create。不得猜测、继承同 topic Branch 或降级到旧绑定兼容路径。
 
 创建、检查和安全清理由 [Issue Worktree Skill](../../.agents/skills/issue-worktree/SKILL.md) 完成；操作必须
 幂等，拒绝路径或符号链接越界，有未提交变更（dirty）的 Worktree 默认不得清理，且不使用 `--force` 或
 删除 Branch。Issue Worktree Skill 是 Branch/Binding 创建与 worktree registration reconciliation owner；
 Git Delivery 是 Commit frozen-tree guard 与 Branch `update-ref` compare-and-swap owner。目标 Base 为
-`master` 时，integrated guard 只允许 `work/README.md` 与五类目录 README 进入 exact committed Tree；
-业务分支可跟踪其 Work Item 实例，调用方不得另建手工 guard 或 `/work/*` ignore。
+`master` 时，integrated guard 只允许 `work/README.md` 与五类目录 README 进入 exact committed Tree，
+要求 `docs/system/services.yaml` 保留 generic schema 且 `services` 为精确空 mapping，并拒绝 tracked `docs/runbooks/*-deployment.md`；generic
+README/provider docs 允许。业务分支可跟踪其 Work Item 实例，调用方不得另建手工 guard 或 `/work/*` ignore。
 
 本地闭环固定为：
 
@@ -164,7 +170,10 @@ LOCAL_READY
 [Git Delivery Skill](../../.agents/skills/git-delivery/SKILL.md) 只负责精确 Issue Worktree 的 Commit、
 检查和非 Force Push；[GitHub Delivery Skill](../../.agents/skills/github-delivery/SKILL.md) 通过
 `github-cli` 创建或检查 Draft PR，并读取真实 required CI 与 Review 状态。两类 Provider 与每次动作
-结果分开记录；工具、认证、目标或证据未配置时，能力返回 `NOT_CONFIGURED` 或 `BLOCKED`。
+结果分开记录；工具、认证、目标或证据未配置时，能力返回 `NOT_CONFIGURED` 或 `BLOCKED`。Push 在任何
+Remote 动作前必须机械消费父 Work Item 持有、绑定当前精确 SHA 的 Independent Review structured receipt；
+缺少 Reviewer、`APPROVED`、reviewed SHA、attempt 或 Evidence 的旧 unrestricted 调用必须 `BLOCKED`。该消费
+只执行契约校验，不声称密码学证明。
 
 CI 失败必须走 Evidence → Reproduce → Root Cause → Fix → Local Verify → Commit SHA → Independent Review → Push → CI Again。
 `CHANGES_REQUESTED` 必须修复、测试、再次 Commit、Independent Review、Push、CI 和复审。新 SHA 会使旧 CI 与 Review

@@ -26,7 +26,9 @@ python3 .agents/skills/git-delivery/scripts/git_delivery.py <inspect|commit|push
   --base-branch <verified-branch> \
   --base-sha <full-commit-sha> \
   [--message <commit-message>] \
-  [--remote <remote-name>]
+  [--remote <remote-name>] \
+  [--reviewer <identity> --review-verdict APPROVED --reviewed-sha <full-head-sha> \
+   --review-attempt <positive-integer> --review-receipt <work-item-json-path>]
 ```
 
 `commit` 必须提供非空 `--message`；`inspect` 和 `push` 的 `--remote` 默认为 `origin`。
@@ -95,6 +97,12 @@ inputs:
     source: 调用方或默认值 origin
     validation: 字母或数字开头，只含字母、数字、点、下划线和连字符
     sensitive: false
+  review_authorization:
+    type: reviewer + verdict + reviewed SHA + attempt + receipt path
+    required: push 为 true
+    source: 当前 Independent Review 与父 Work Item Evidence owner
+    validation: reviewer 非空；verdict 精确 APPROVED；reviewed SHA 等于当前 HEAD；attempt 为正整数；receipt 是 workspace/work/ 下普通 JSON 文件
+    sensitive: false
 ```
 
 固定解析结果为：
@@ -104,7 +112,7 @@ workspace: Repo=<workspace-root>/；Worktree=.../<issue>-workspace/
 service:   Repo=repos/<service>/；Worktree=.../<issue>-<service>/
 service ID workspace: Repo=repos/workspace/；Worktree=.../<issue>-service-workspace/
 Branch:    <type>/<issue-topic>
-Binding:   refs/dsh/issue-bases/<branch>/<target-kind>/<target-id>/<base-branch>
+Binding:   refs/dsh/issue-bases/<full-work-item-id>/<full-issue-id>/<branch>/<target-kind>/<target-id>/<base-branch>
 ```
 
 类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
@@ -118,8 +126,13 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
 - `commit`：以 `git write-tree` 冻结调用前显式 staged Tree，内置调用 master path guard 验证同一 Tree，
   再用 `git commit-tree` 创建单父 Commit，并以带旧 HEAD 的 `git update-ref` compare-and-swap 原子推进
   Branch。存在 unstaged、untracked、冲突或空 Index 时 `BLOCKED`；冻结后 Index 改变不能改变 Commit Tree。
-- `push`：要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的 Remote，以及无法确认或等于
-  目标 Branch 的远端默认分支；preflight 只接受 local/file、scp-like/ssh、http、https transport，并按精确
+  Workspace `master` 的冻结 Tree 还必须保留 generic schema 与精确空 `services: {}`，并拒绝任何 tracked
+  `docs/runbooks/*-deployment.md`；generic README/provider docs 允许。
+- `push`：在任何 Remote 读取/写入前，必须机械消费当前父 Work Item 的 structured Review receipt：
+  `evidence_owner=work-item`、完整 Work Item/Issue、Reviewer、`APPROVED`、当前精确 HEAD SHA、正整数 attempt
+  和非空 Evidence 必须与显式输入一致。缺少这些输入的历史 unrestricted push 调用一律 `BLOCKED` 并要求迁移；
+  该校验是契约消费，不声称密码学证明。随后要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的
+  Remote，以及无法确认或等于目标 Branch 的远端默认分支；preflight 只接受 local/file、scp-like/ssh、http、https transport，并按精确
   Issue Worktree 的原生 `git -C` 语义解析 local、relative 与 file URL，经 realpath 冻结 canonical Target。
   所有 literal Target transport 命令使用与源 Repo 相同、经 `rev-parse --show-object-format` 验证的 sha1/sha256
   disposable bare Git dir、0600 local/global config、禁用 system config，并通过当前 Repo object directory 的

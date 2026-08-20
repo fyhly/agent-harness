@@ -476,11 +476,11 @@ def worktree_status(target: Path) -> Tuple[Dict[str, object], List[Dict[str, str
     return state, proofs
 
 
-def validate_base_binding(repo: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> List[Dict[str, str]]:
+def validate_base_binding(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> List[Dict[str, str]]:
     branch_name = run_git(repo, "check-ref-format", "--branch", base_branch)
     base_ref = run_git(repo, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(base_branch))
     base_commit = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(base_sha))
-    ref = "refs/dsh/issue-bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+    ref = "refs/dsh/issue-bases/{}/{}/{}/{}/{}/{}".format(work_item, issue, branch, target_kind, target_id, base_branch)
     ref_name = run_git(repo, "check-ref-format", ref)
     bound = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(ref))
     ancestor = run_git(repo, "merge-base", "--is-ancestor", base_sha, head)
@@ -495,14 +495,21 @@ def validate_base_binding(repo: Path, branch: str, base_branch: str, base_sha: s
         raise DeliveryError("BLOCKED", "base_binding", "Base Branch 或绑定 Ref 不规范", "使用 Issue Worktree 记录的精确参数", proofs)
     if base_ref.returncode or base_commit.returncode or base_commit.stdout.strip().lower() != base_sha:
         raise DeliveryError("BLOCKED", "base", "Base Branch/SHA 无法验证", "同步 Base Branch 并提供完整 Base SHA", proofs)
-    if bound.returncode or bound.stdout.strip().lower() != base_sha:
-        raise DeliveryError("BLOCKED", "binding", "Base/Target 绑定缺失或不匹配", "先通过 Issue Worktree 创建并验证目标", proofs)
+    if bound.returncode == 0 and bound.stdout.strip().lower() != base_sha:
+        raise DeliveryError("BLOCKED", "binding", "完整 Work Item/Issue 身份绑定存在但 Base SHA 不匹配", "停止 Commit/Push handoff 并核对原始 identity-bound Evidence", proofs)
+    if bound.returncode:
+        legacy_ref = "refs/dsh/issue-bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+        legacy = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(legacy_ref))
+        proofs.append(evidence("命令输出", "git rev-parse <legacy-topic-binding-ref>^{commit}", command_reference(legacy), "探测不可用于交付的旧 topic-only 绑定"))
+        if legacy.returncode == 0:
+            raise DeliveryError("BLOCKED", "binding", "旧 topic-only 绑定不能证明完整 Work Item/Issue 身份，禁止 Commit/Push handoff", "用 Issue Worktree cleanup 退休精确 clean registered Worktree，再 create 身份绑定", proofs)
+        raise DeliveryError("BLOCKED", "binding", "完整 Work Item/Issue/Base/Target 绑定缺失或不匹配", "先通过 Issue Worktree 创建并验证身份绑定目标", proofs)
     if ancestor.returncode != 0:
         raise DeliveryError("BLOCKED", "base", "绑定 Base SHA 不是当前 HEAD 祖先", "停止交付并从精确 Base 重建", proofs)
     return proofs
 
 
-def validate_association(repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
+def validate_association(repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
     if not repo.is_dir() or not (repo / ".git").is_dir() or (repo / ".git").is_symlink():
         raise DeliveryError(
             "BLOCKED",
@@ -596,7 +603,7 @@ def validate_association(repo: Path, target: Path, branch: str, base_branch: str
     )
     if record is None or record.get("branch") != expected_ref:
         raise DeliveryError("BLOCKED", str(target), "Git Worktree 登记关系不一致", "修复登记后重试", proofs)
-    proofs.extend(validate_base_binding(repo, branch, base_branch, base_sha, target_kind, target_id, local_sha.lower()))
+    proofs.extend(validate_base_binding(repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, local_sha.lower()))
 
     status, status_proofs = worktree_status(target)
     proofs.extend(status_proofs)
@@ -608,6 +615,8 @@ def validate_association(repo: Path, target: Path, branch: str, base_branch: str
         "base_sha": base_sha,
         "target_kind": target_kind,
         "target_id": target_id,
+        "work_item": work_item,
+        "issue": issue,
         "local_sha": local_sha,
         "upstream_sha": None,
         "remote_sha": None,
@@ -1027,7 +1036,7 @@ def commit_action(target: Path, branch: str, message: Optional[str], details: Di
     details["frozen_tree"] = expected_tree
 
     try:
-        guarded = guard_tree(Path(str(details["repo"])), target, str(details["target_kind"]), str(details["target_id"]), branch, str(details["base_branch"]), str(details["base_sha"]), expected_tree)
+        guarded = guard_tree(Path(str(details["repo"])), target, str(details["work_item"]), str(details["issue"]), str(details["target_kind"]), str(details["target_id"]), branch, str(details["base_branch"]), str(details["base_sha"]), expected_tree)
     except GuardError as exc:
         raise DeliveryError(exc.status, exc.location, exc.cause, exc.fix, proofs + exc.evidence, details=details) from exc
     proofs.extend(guarded["evidence"])
@@ -1070,7 +1079,34 @@ def commit_action(target: Path, branch: str, message: Optional[str], details: Di
     return result("PASS", "已从 guard 后冻结 Tree 创建并验证 Commit {}".format(new_sha), changed_targets=changed, proofs=proofs, next_action="先对该本地 SHA 执行 Independent Review", details=details)
 
 
-def push_action(target: Path, branch: str, remote: str, details: Dict[str, object], proofs: List[Dict[str, str]]) -> Dict[str, object]:
+def validate_review_authorization(target: Path, reviewer: Optional[str], verdict: Optional[str], reviewed_sha: Optional[str], attempt: Optional[str], receipt_path: Optional[str], details: Dict[str, object], proofs: List[Dict[str, str]]) -> None:
+    if not reviewer or any(ord(char) < 32 for char in reviewer) or verdict != "APPROVED" or not reviewed_sha or not SHA_RE.fullmatch(reviewed_sha) or not attempt or not attempt.isdigit() or int(attempt) < 1 or not receipt_path:
+        raise DeliveryError("BLOCKED", "review_authorization", "Push 缺少当前精确 SHA 的有效 Independent Review 授权输入", "迁移调用方：提供 reviewer、APPROVED、reviewed-sha、正整数 review-attempt 和 Work Item review-receipt", proofs, details=details)
+    local_sha = str(details["local_sha"]).lower()
+    if reviewed_sha.lower() != local_sha:
+        raise DeliveryError("BLOCKED", "reviewed_sha", "Review SHA 与当前 HEAD 不一致", "对当前 HEAD 重新 Independent Review 并提供新 receipt", proofs, details=details)
+    raw = Path(receipt_path)
+    workspace = target.parents[2].resolve()
+    receipt = (raw if raw.is_absolute() else workspace / raw).resolve(strict=False)
+    try:
+        receipt.relative_to(workspace / "work")
+    except ValueError as exc:
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 必须位于当前 Workspace 的 work/ Evidence 所有权边界", "将当前 Review receipt 写入父 Work Item 并传入该路径", proofs, details=details) from exc
+    if receipt.is_symlink() or not receipt.is_file():
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 不存在、不是普通文件或是符号链接", "提供父 Work Item 中现存的普通 JSON receipt", proofs, details=details)
+    try:
+        payload = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 不是可读 JSON", "修复父 Work Item receipt 后重试", proofs, details=details) from exc
+    expected = {"evidence_owner": "work-item", "work_item": details["work_item"], "issue": details["issue"], "reviewer": reviewer, "verdict": "APPROVED", "reviewed_sha": local_sha, "attempt": int(attempt)}
+    if not isinstance(payload, dict) or any(payload.get(key) != value for key, value in expected.items()) or not isinstance(payload.get("evidence"), list) or not payload["evidence"]:
+        raise DeliveryError("BLOCKED", "review_receipt", "Review receipt 未满足 Work Item evidence contract 或与授权输入不一致", "由 Evidence owner 为当前 SHA 写入完整 structured receipt 后重试", proofs, details=details)
+    proofs.append(evidence("文件", str(receipt), "schema=work-item-review-receipt; reviewed_sha={}; attempt={}".format(local_sha, attempt), "机械消费当前 SHA 的 Review Evidence；不声称密码学证明"))
+    details["review_authorization"] = expected
+
+
+def push_action(target: Path, branch: str, remote: str, details: Dict[str, object], proofs: List[Dict[str, str]], reviewer: Optional[str], verdict: Optional[str], reviewed_sha: Optional[str], attempt: Optional[str], receipt_path: Optional[str]) -> Dict[str, object]:
+    validate_review_authorization(target, reviewer, verdict, reviewed_sha, attempt, receipt_path, details, proofs)
     if not details["worktree_status"]["clean"]:
         raise DeliveryError(
             "BLOCKED",
@@ -1349,6 +1385,11 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser.add_argument("--base-sha", required=True)
     parser.add_argument("--message")
     parser.add_argument("--remote", default="origin")
+    parser.add_argument("--reviewer")
+    parser.add_argument("--review-verdict")
+    parser.add_argument("--reviewed-sha")
+    parser.add_argument("--review-attempt")
+    parser.add_argument("--review-receipt")
     return parser.parse_args(argv)
 
 
@@ -1357,11 +1398,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         args = parse_args(argv if argv is not None else sys.argv[1:])
         _, repo, target, branch, target_kind, target_id, base_branch, base_sha = resolve_inputs(args)
-        details, proofs = validate_association(repo, target, branch, base_branch, base_sha, target_kind, target_id)
+        details, proofs = validate_association(repo, target, args.work_item, args.issue, branch, base_branch, base_sha, target_kind, target_id)
         action = {
             "inspect": lambda: inspect_action(target, branch, args.remote, details, proofs),
             "commit": lambda: commit_action(target, branch, args.message, details, proofs),
-            "push": lambda: push_action(target, branch, args.remote, details, proofs),
+            "push": lambda: push_action(target, branch, args.remote, details, proofs, args.reviewer, args.review_verdict, args.reviewed_sha, args.review_attempt, args.review_receipt),
         }[args.action]
         output = action()
     except DeliveryError as exc:

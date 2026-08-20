@@ -62,8 +62,10 @@ Coordinator 分派 Developer
 
 1. Coordinator 将完整 diff、Plan、本地 Evidence、风险、`attempt` 和精确 SHA 分派给独立 Reviewer。
 2. Reviewer 按 [Review](review.md) 返回 `APPROVED | CHANGES_REQUESTED | BLOCKED`，不直接修改变更。
-3. 只有当前 SHA `APPROVED` 后，Developer 才非 Force Push 同一 SHA；随后创建或复用唯一 Draft PR，验证
-   local、remote 与 PR Head SHA 一致，并取得该 SHA 的 required CI Evidence。
+3. 只有当前 SHA `APPROVED` 后，父 Work Item Evidence owner 才记录含 Reviewer、verdict、reviewed SHA、
+   attempt 和 Evidence 的 structured receipt；Git Delivery 在任何 Remote 动作前机械校验并消费它，Developer
+   才能非 Force Push 同一 SHA。随后创建或复用唯一 Draft PR，验证 local、remote 与 PR Head SHA 一致，并
+   取得该 SHA 的 required CI Evidence。
 4. required CI `PASS` 后，Coordinator 按 [Testing](testing.md) 把同一 SHA 分派给独立 Tester 执行 Formal
    Testing。Review、CI、Formal Testing 全部对当前 SHA 有效且无阻塞项时，才输出 `READY_TO_MERGE`。
 5. `READY_TO_MERGE` 不授权 Merge。Coordinator 必须返回 `ASK_HUMAN`；只有本次明确人工决定后才由人工

@@ -42,7 +42,10 @@ class GitDeliveryTest(unittest.TestCase):
         self.git(self.workspace, "config", "user.name", "Local Test")
         (self.workspace / ".gitignore").write_text("/repos/*\n/worktrees/*\n", encoding="utf-8")
         (self.workspace / "README.md").write_text("workspace\n", encoding="utf-8")
-        self.git(self.workspace, "add", ".gitignore", "README.md")
+        services = self.workspace / "docs/system/services.yaml"
+        services.parent.mkdir(parents=True)
+        services.write_text("schema_version: 1\nservices: {}\n", encoding="utf-8")
+        self.git(self.workspace, "add", ".gitignore", "README.md", "docs/system/services.yaml")
         self.git(self.workspace, "commit", "-m", "workspace initial")
         self.git(self.workspace, "branch", "-M", "master")
         self.workspace_base_sha = self.git(self.workspace, "rev-parse", "HEAD").stdout.strip()
@@ -59,7 +62,7 @@ class GitDeliveryTest(unittest.TestCase):
         self.git(self.repo, "push", "origin", "main:refs/heads/main")
         self.git(self.remote, "symbolic-ref", "HEAD", "refs/heads/main")
         self.git(self.repo, "worktree", "add", "-b", BRANCH, str(self.target), "HEAD")
-        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/service/tiny-service/main".format(BRANCH), self.repo_base_sha)
+        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/REQ-001/ISSUE-001-deliver-story/{}/service/tiny-service/main".format(BRANCH), self.repo_base_sha)
 
     def tearDown(self) -> None:
         self.temporary.cleanup()
@@ -269,6 +272,7 @@ exec "$REAL_GIT" "$@"
         service: str = "tiny-service",
         base_branch: str = None,
         base_sha: str = None,
+        review_authorized: bool = True,
     ) -> dict:
         if base_branch is None:
             base_branch = "master" if target_kind == "workspace" else "main"
@@ -289,6 +293,12 @@ exec "$REAL_GIT" "$@"
             command.extend(("--remote", remote))
         if message is not None:
             command.extend(("--message", message))
+        if action == "push" and review_authorized:
+            reviewed_sha = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
+            receipt = self.workspace / "work" / work_item / "review-receipt.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text(json.dumps({"evidence_owner": "work-item", "work_item": work_item, "issue": issue, "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": reviewed_sha, "attempt": 1, "evidence": ["review-report.md"]}), encoding="utf-8")
+            command.extend(("--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", reviewed_sha, "--review-attempt", "1", "--review-receipt", str(receipt)))
         if extra:
             command.extend(extra)
         proc = subprocess.run(
@@ -346,6 +356,22 @@ exec "$REAL_GIT" "$@"
         repeated = self.invoke("push")
         self.assertEqual(repeated["status"], "PASS")
         self.assertEqual(repeated["changed_targets"], [])
+
+    def test_push_requires_current_work_item_review_receipt_before_remote_action(self) -> None:
+        committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
+        blocked = self.invoke("push", review_authorized=False)
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(blocked["error"]["location"], "review_authorization")
+        self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in blocked["evidence"]))
+
+        wrong = self.workspace / "work" / "REQ-001" / "wrong-review.json"
+        wrong.parent.mkdir(parents=True, exist_ok=True)
+        wrong.write_text(json.dumps({"evidence_owner": "work-item", "work_item": "REQ-001", "issue": "ISSUE-001-deliver-story", "reviewer": "independent-reviewer", "verdict": "APPROVED", "reviewed_sha": self.repo_base_sha, "attempt": 1, "evidence": ["review"]}), encoding="utf-8")
+        blocked = self.invoke("push", review_authorized=False, extra=["--reviewer", "independent-reviewer", "--review-verdict", "APPROVED", "--reviewed-sha", sha, "--review-attempt", "1", "--review-receipt", str(wrong)])
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(blocked["error"]["location"], "review_receipt")
+        self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in blocked["evidence"]))
 
     def test_nonzero_after_real_commit_or_push_reports_observed_changes(self) -> None:
         before = self.git(self.target, "rev-parse", "HEAD").stdout.strip()
@@ -902,6 +928,18 @@ done
         forbidden_force = self.invoke("push", extra=["--force"])
         self.assertEqual(forbidden_force["status"], "BLOCKED")
 
+    def test_commit_handoff_blocks_legacy_topic_only_binding(self) -> None:
+        identity = "refs/dsh/issue-bases/REQ-001/ISSUE-001-deliver-story/{}/service/tiny-service/main".format(BRANCH)
+        legacy = "refs/dsh/issue-bases/{}/service/tiny-service/main".format(BRANCH)
+        self.git(self.repo, "update-ref", "-d", identity)
+        self.git(self.repo, "update-ref", legacy, self.repo_base_sha)
+        inspected = self.invoke("inspect")
+        self.assertEqual(inspected["status"], "BLOCKED")
+        self.assertIn("topic-only", inspected["error"]["cause"])
+        self.stage_delivery_change()
+        committed = self.invoke("commit", message="test: must not inherit legacy identity")
+        self.assertEqual(committed["status"], "BLOCKED")
+
     def test_all_five_deterministic_branch_mappings(self) -> None:
         mappings = {
             "REQ": "feature",
@@ -918,7 +956,7 @@ done
             target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
             target.parent.mkdir()
             self.git(self.repo, "worktree", "add", "-b", branch, str(target), "HEAD")
-            self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch), self.repo_base_sha)
+            self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/{}/{}/service/tiny-service/main".format(work_item, issue, branch), self.repo_base_sha)
             with self.subTest(work_item=work_item):
                 inspected = self.invoke("inspect", work_item=work_item, issue=issue)
                 self.assertEqual(inspected["status"], "PASS")
@@ -931,7 +969,7 @@ done
         target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
         target.parent.mkdir()
         self.git(self.repo, "worktree", "add", "-b", branch, str(target), self.repo_base_sha)
-        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch), self.repo_base_sha)
+        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/{}/{}/service/tiny-service/main".format(work_item, issue, branch), self.repo_base_sha)
         inspected = self.invoke("inspect", work_item=work_item, issue=issue)
         self.assertEqual(inspected["status"], "PASS")
         self.assertEqual(inspected["details"]["branch"], branch)
@@ -943,7 +981,7 @@ done
         target = self.workspace / "worktrees" / work_item / "{}-workspace".format(issue)
         target.parent.mkdir()
         self.git(self.workspace, "worktree", "add", "-b", branch, str(target), "HEAD")
-        self.git(self.workspace, "update-ref", "refs/dsh/issue-bases/{}/workspace/workspace/master".format(branch), self.workspace_base_sha)
+        self.git(self.workspace, "update-ref", "refs/dsh/issue-bases/{}/{}/{}/workspace/workspace/master".format(work_item, issue, branch), self.workspace_base_sha)
         (target / "change.txt").write_text("ready\n", encoding="utf-8")
         self.git(target, "add", "change.txt")
         committed = self.invoke(
@@ -966,7 +1004,7 @@ done
         target = self.workspace / "worktrees" / work_item / "{}-workspace".format(issue)
         target.parent.mkdir()
         self.git(self.workspace, "worktree", "add", "-b", branch, str(target), self.workspace_base_sha)
-        self.git(self.workspace, "update-ref", "refs/dsh/issue-bases/{}/workspace/workspace/master".format(branch), self.workspace_base_sha)
+        self.git(self.workspace, "update-ref", "refs/dsh/issue-bases/{}/{}/{}/workspace/workspace/master".format(work_item, issue, branch), self.workspace_base_sha)
         instance = target / "work/requirements/REQ-20260820-example/requirement.md"
         instance.parent.mkdir(parents=True)
         instance.write_text("instance\n", encoding="utf-8")

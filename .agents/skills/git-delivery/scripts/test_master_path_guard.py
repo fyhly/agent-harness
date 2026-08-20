@@ -11,6 +11,7 @@ import unittest
 SCRIPT = Path(__file__).with_name("master_path_guard.py")
 ALLOWED = ("work/README.md", "work/requirements/README.md", "work/bugs/README.md", "work/incidents/README.md", "work/tech-debt/README.md", "work/maintenance/README.md")
 BRANCH = "feature/guard"
+REPOSITORY_ROOT = SCRIPT.parents[4]
 
 class MasterPathGuardTest(unittest.TestCase):
     def setUp(self):
@@ -25,7 +26,10 @@ class MasterPathGuardTest(unittest.TestCase):
         self.git(self.repo, "config", "user.name", "Test")
         (self.repo / "README.md").write_text("base\n", encoding="utf-8")
         (self.repo / ".gitignore").write_text("/worktrees/*\n", encoding="utf-8")
-        self.git(self.repo, "add", "README.md", ".gitignore")
+        services = self.repo / "docs/system/services.yaml"
+        services.parent.mkdir(parents=True)
+        services.write_text("schema_version: 1\nservices: {}\n", encoding="utf-8")
+        self.git(self.repo, "add", "README.md", ".gitignore", "docs/system/services.yaml")
         self.git(self.repo, "commit", "-m", "initial")
         self.git(self.repo, "branch", "-M", "master")
         self.base_sha = self.git(self.repo, "rev-parse", "HEAD").stdout.strip()
@@ -41,13 +45,13 @@ class MasterPathGuardTest(unittest.TestCase):
         return proc
 
     def bind(self, base_branch):
-        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/workspace/workspace/{}".format(BRANCH, base_branch), self.base_sha)
+        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/REQ-001/ISSUE-001-guard/{}/workspace/workspace/{}".format(BRANCH, base_branch), self.base_sha)
 
     def tree(self):
         return self.git(self.worktree, "write-tree").stdout.strip()
 
     def invoke(self, tree=None, base_branch="master", base_sha=None, repo=None, worktree=None, extra=None):
-        command = [sys.executable, str(SCRIPT), "--repository-root", str(repo or self.repo), "--worktree-root", str(worktree or self.worktree), "--target-kind", "workspace", "--target-id", "workspace", "--issue-branch", BRANCH, "--base-branch", base_branch, "--base-sha", base_sha or self.base_sha, "--tree", tree or self.tree()]
+        command = [sys.executable, str(SCRIPT), "--repository-root", str(repo or self.repo), "--worktree-root", str(worktree or self.worktree), "--work-item", "REQ-001", "--issue", "ISSUE-001-guard", "--target-kind", "workspace", "--target-id", "workspace", "--issue-branch", BRANCH, "--base-branch", base_branch, "--base-sha", base_sha or self.base_sha, "--tree", tree or self.tree()]
         if extra:
             command.extend(extra)
         proc = subprocess.run(command, capture_output=True, text=True)
@@ -94,6 +98,20 @@ class MasterPathGuardTest(unittest.TestCase):
         self.bind("business")
         self.assertEqual(self.invoke(base_branch="business")["status"], "PASS")
 
+    def test_master_rejects_nonempty_services_and_concrete_deployment_runbook(self):
+        services = self.worktree / "docs/system/services.yaml"
+        services.write_text("services:\n  api: https://example.invalid/repo.git\n", encoding="utf-8")
+        self.git(self.worktree, "add", "docs/system/services.yaml")
+        self.assertEqual(self.invoke()["status"], "BLOCKED")
+
+        self.git(self.worktree, "restore", "--staged", "docs/system/services.yaml")
+        self.git(self.worktree, "restore", "docs/system/services.yaml")
+        runbook = self.worktree / "docs/runbooks/api-deployment.md"
+        runbook.parent.mkdir(parents=True)
+        runbook.write_text("# API deployment\n", encoding="utf-8")
+        self.git(self.worktree, "add", "docs/runbooks/api-deployment.md")
+        self.assertEqual(self.invoke()["status"], "BLOCKED")
+
     def test_rename_in_is_blocked_and_rename_out_is_allowed(self):
         outside = self.worktree / "outside.txt"
         outside.write_text("outside\n", encoding="utf-8")
@@ -116,10 +134,27 @@ class MasterPathGuardTest(unittest.TestCase):
         self.assertEqual(self.invoke(base_branch="refs/heads/master")["status"], "BLOCKED")
         self.assertEqual(self.invoke(tree=self.tree()[:12])["status"], "BLOCKED")
 
+    def test_protocol_static_contracts_are_unambiguous(self):
+        requirement = (REPOSITORY_ROOT / ".agents/workflows/requirement-delivery.md").read_text(encoding="utf-8")
+        planning = (REPOSITORY_ROOT / ".agents/workflows/planning.md").read_text(encoding="utf-8")
+        architecture = (REPOSITORY_ROOT / "docs/architecture/agent-engineering-workspace.md").read_text(encoding="utf-8")
+        templates = (REPOSITORY_ROOT / ".agents/templates/README.md").read_text(encoding="utf-8")
+        solution = (REPOSITORY_ROOT / ".agents/templates/solution.md").read_text(encoding="utf-8")
+        milestone = (REPOSITORY_ROOT / ".agents/templates/milestone.md").read_text(encoding="utf-8")
+        release = (REPOSITORY_ROOT / ".agents/templates/release.md").read_text(encoding="utf-8")
+        self.assertIn("Implementation Delivery 开始前", requirement)
+        self.assertIn("pre-implementation", planning)
+        self.assertIn("一旦某 Issue 进入 Implementation Delivery", architecture)
+        self.assertIn("一个“状态”字段", templates)
+        self.assertIn("状态镜像（非权威）", solution)
+        self.assertIn("状态镜像（非权威）", milestone)
+        self.assertIn("唯一权威生命周期状态", release)
+        self.assertNotIn("- 最终状态：", release)
+
     def test_rejects_bound_but_unrelated_base_commit(self):
         current_tree = self.git(self.repo, "rev-parse", "HEAD^{tree}").stdout.strip()
         unrelated = self.git(self.repo, "commit-tree", current_tree, "-m", "unrelated").stdout.strip()
-        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/workspace/workspace/master".format(BRANCH), unrelated)
+        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/REQ-001/ISSUE-001-guard/{}/workspace/workspace/master".format(BRANCH), unrelated)
         self.assertEqual(self.invoke(base_sha=unrelated)["status"], "BLOCKED")
 
 if __name__ == "__main__":

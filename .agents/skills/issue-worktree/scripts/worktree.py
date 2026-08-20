@@ -323,31 +323,47 @@ def validate_base(repo: Path, base_branch: str, base_sha: str, require_exact_hea
     return proofs
 
 
-def binding_ref(repo: Path, branch: str, base_branch: str, target_kind: str, target_id: str) -> str:
-    ref = "refs/dsh/issue-bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+def binding_ref(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, target_kind: str, target_id: str) -> str:
+    ref = "refs/dsh/issue-bases/{}/{}/{}/{}/{}/{}".format(work_item, issue, branch, target_kind, target_id, base_branch)
     check = run_git(repo, "check-ref-format", ref)
     if check.returncode:
-        raise ContractError("BLOCKED", "binding_ref", "Base/Target 绑定无法形成规范 Git Ref", "使用规范 Branch 与 Target ID")
+        raise ContractError("BLOCKED", "binding_ref", "身份/Base/Target 绑定无法形成规范 Git Ref", "使用规范完整 Work Item、Issue、Branch 与 Target ID")
     return ref
 
 
-def validate_binding(repo: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> List[Dict[str, str]]:
-    ref = binding_ref(repo, branch, base_branch, target_kind, target_id)
+def legacy_binding_ref(repo: Path, branch: str, base_branch: str, target_kind: str, target_id: str) -> str:
+    ref = "refs/dsh/issue-bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+    if run_git(repo, "check-ref-format", ref).returncode:
+        raise ContractError("BLOCKED", "binding_ref", "旧 topic-only 绑定不是规范 Git Ref", "核对旧绑定后按迁移流程清理")
+    return ref
+
+
+def validate_binding(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str, allow_legacy_cleanup: bool = False) -> Tuple[List[Dict[str, str]], str]:
+    ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
     bound = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(ref))
     ancestor = run_git(repo, "merge-base", "--is-ancestor", base_sha, head)
     proofs = [
-        evidence("命令输出", "git rev-parse --verify <binding-ref>^{commit}", command_reference(bound), "读取不可歧义 Base/Target 绑定 Ref"),
+        evidence("命令输出", "git rev-parse --verify <identity-binding-ref>^{commit}", command_reference(bound), "读取完整 Work Item/Issue 身份绑定 Ref"),
         evidence("命令输出", "git merge-base --is-ancestor <base-sha> <head>", command_reference(ancestor), "验证绑定 Base SHA 是 Issue HEAD 祖先"),
     ]
-    if bound.returncode or bound.stdout.strip().lower() != base_sha:
-        raise ContractError("BLOCKED", branch, "Branch 的 Base/Target 绑定 Ref 缺失或不匹配", "使用原始精确参数或重新创建独立 Branch", proofs)
+    if bound.returncode == 0 and bound.stdout.strip().lower() != base_sha:
+        raise ContractError("BLOCKED", branch, "完整身份绑定存在但 Base SHA 不匹配", "停止 cleanup/复用并核对原始 identity-bound Evidence", proofs)
+    if bound.returncode:
+        legacy_ref = legacy_binding_ref(repo, branch, base_branch, target_kind, target_id)
+        legacy = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(legacy_ref))
+        proofs.append(evidence("命令输出", "git rev-parse --verify <legacy-topic-binding-ref>^{commit}", command_reference(legacy), "探测待退休的旧 topic-only 绑定"))
+        if legacy.returncode == 0 and legacy.stdout.strip().lower() == base_sha and ancestor.returncode == 0:
+            if allow_legacy_cleanup:
+                return proofs, "LEGACY_TOPIC_ONLY"
+            raise ContractError("BLOCKED", branch, "现有 Branch 只有旧 topic-only 绑定，无法证明完整 Work Item/Issue 身份", "先对精确 clean registered Worktree 执行 cleanup 退休旧绑定，再用 create 重建身份绑定", proofs)
+        raise ContractError("BLOCKED", branch, "Branch 的完整身份/Base/Target 绑定 Ref 缺失或不匹配", "使用原始精确参数，或安全清理旧 Worktree 后重新创建", proofs)
     if ancestor.returncode != 0:
         raise ContractError("BLOCKED", branch, "绑定的 Base SHA 不是当前 HEAD 祖先", "从精确 Base SHA 重新建立 Issue Branch", proofs)
-    return proofs
+    return proofs, "IDENTITY_BOUND"
 
 
-def create_branch_binding(repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
-    ref = binding_ref(repo, branch, base_branch, target_kind, target_id)
+def create_branch_binding(repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
+    ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
     transaction = "start\nverify refs/heads/{base} {sha}\ncreate refs/heads/{branch} {sha}\ncreate {binding} {sha}\nprepare\ncommit\n".format(base=base_branch, branch=branch, binding=ref, sha=base_sha)
     proc = run_git(repo, "update-ref", "--stdin", input_text=transaction, reconcile_timeout=True)
     proof = evidence("命令输出", "git update-ref --stdin <atomic branch+binding create>", command_reference(proc), "原子创建 Issue Branch 与 Base/Target 绑定 Ref")
@@ -355,6 +371,24 @@ def create_branch_binding(repo: Path, target: Path, branch: str, base_branch: st
         details, observed_proofs = observe_creation_state(repo, target, branch, ref)
         raise ContractError("FAIL", branch, "Branch/Binding 创建命令失败或超时；已回读实际状态", "依据 observed 状态恢复；禁止盲目重试", [proof] + observed_proofs, changed_targets=observed_creation_changes(details, include_refs=True), details=details)
     return [proof]
+
+
+def retire_legacy_binding(repo: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> Tuple[List[Dict[str, str]], List[str]]:
+    legacy = legacy_binding_ref(repo, branch, base_branch, target_kind, target_id)
+    retired_head = "refs/dsh/retired-topic-bindings/heads/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+    retired_base = "refs/dsh/retired-topic-bindings/bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+    for ref in (retired_head, retired_base):
+        if run_git(repo, "check-ref-format", ref).returncode or run_git(repo, "show-ref", "--verify", "--quiet", ref).returncode == 0:
+            raise ContractError("BLOCKED", ref, "旧 topic-only 绑定的退休 Ref 不规范或已存在", "人工核对退休记录，禁止覆盖")
+    transaction = (
+        "start\ncreate {retired_head} {head}\ncreate {retired_base} {base}\n"
+        "delete refs/heads/{branch} {head}\ndelete {legacy} {base}\nprepare\ncommit\n"
+    ).format(branch=branch, head=head, legacy=legacy, base=base_sha, retired_head=retired_head, retired_base=retired_base)
+    proc = run_git(repo, "update-ref", "--stdin", input_text=transaction, reconcile_timeout=True)
+    proof = evidence("命令输出", "git update-ref --stdin <atomic legacy retirement>", command_reference(proc), "原子归档旧 topic-only Branch/Base 并释放确定性 Branch 名")
+    if proc.returncode:
+        raise ContractError("FAIL", branch, "旧 topic-only 绑定退休失败或超时", "检查原 Branch、旧绑定与退休 Ref 后再处理，禁止盲目重试", [proof])
+    return [proof], [retired_head, retired_base, "deleted:refs/heads/{}".format(branch), "deleted:{}".format(legacy)]
 
 
 def read_worktree_records(repo: Path) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
@@ -434,11 +468,14 @@ def observed_creation_changes(details: Dict[str, object], include_refs: bool) ->
 def inspect_target(
     repo: Path,
     target: Path,
+    work_item: str,
+    issue: str,
     branch: str,
     base_branch: str,
     base_sha: str,
     target_kind: str,
     target_id: str,
+    allow_legacy_cleanup: bool = False,
 ) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
     if not target.is_dir():
         raise ContractError("BLOCKED", str(target), "目标 Worktree 不存在", "先执行 create")
@@ -510,8 +547,9 @@ def inspect_target(
             "修复 Git worktree 元数据后重试",
             association_proofs,
         )
-    binding_proofs = validate_binding(
-        repo, branch, base_branch, base_sha, target_kind, target_id, head.stdout.strip().lower()
+    binding_proofs, binding_mode = validate_binding(
+        repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id,
+        head.stdout.strip().lower(), allow_legacy_cleanup=allow_legacy_cleanup
     )
     status = run_git(target, "status", "--porcelain", "--untracked-files=all")
     if status.returncode:
@@ -540,18 +578,21 @@ def inspect_target(
         "base_sha": base_sha,
         "target_kind": target_kind,
         "target_id": target_id,
+        "work_item": work_item,
+        "issue": issue,
+        "binding_mode": binding_mode,
         "clean": not dirty,
     }, proofs
 
 
 def create(
-    repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
+    repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
 ) -> Dict[str, object]:
     proofs = validate_repo(repo)
     proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
     if target.exists():
         try:
-            details, target_proofs = inspect_target(repo, target, branch, base_branch, base_sha, target_kind, target_id)
+            details, target_proofs = inspect_target(repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id)
         except ContractError as exc:
             exc.proofs = proofs + exc.proofs
             raise
@@ -572,10 +613,11 @@ def create(
         branch_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(expected_ref))
         if branch_head.returncode or not SHA_RE.fullmatch(branch_head.stdout.strip()):
             raise ContractError("BLOCKED", branch, "无法验证现有 Issue Branch HEAD", "修复 Branch 后重试", proofs)
-        proofs.extend(validate_binding(repo, branch, base_branch, base_sha, target_kind, target_id, branch_head.stdout.strip().lower()))
+        binding_proofs, _ = validate_binding(repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, branch_head.stdout.strip().lower())
+        proofs.extend(binding_proofs)
     else:
         proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=True))
-        proofs.extend(create_branch_binding(repo, target, branch, base_branch, base_sha, target_kind, target_id))
+        proofs.extend(create_branch_binding(repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id))
 
     item_dir = target.parent
     item_dir.mkdir(exist_ok=True)
@@ -583,7 +625,7 @@ def create(
     proc = run_git(repo, *command, reconcile_timeout=True)
     proofs.append(evidence("命令输出", "git -C {} {}".format(repo, " ".join(command)), command_reference(proc), "从已绑定的精确 Base SHA 创建 Git Worktree"))
     if proc.returncode:
-        ref = binding_ref(repo, branch, base_branch, target_kind, target_id)
+        ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
         details, observed_proofs = observe_creation_state(repo, target, branch, ref)
         details["base_sha"] = base_sha
         proofs.extend(observed_proofs)
@@ -594,9 +636,9 @@ def create(
             except OSError:
                 pass
         raise ContractError("FAIL", str(target), "Git Worktree 创建命令失败或超时；已回读实际状态", "依据 observed 状态恢复；禁止盲目重试", proofs, changed_targets=changed, details=details)
-    changed = [str(target)] + ([] if branch_exists else [expected_ref, binding_ref(repo, branch, base_branch, target_kind, target_id)])
+    changed = [str(target)] + ([] if branch_exists else [expected_ref, binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)])
     try:
-        details, target_proofs = inspect_target(repo, target, branch, base_branch, base_sha, target_kind, target_id)
+        details, target_proofs = inspect_target(repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id)
     except ContractError as exc:
         exc.proofs = proofs + exc.proofs
         exc.changed_targets = changed
@@ -606,12 +648,12 @@ def create(
 
 
 def inspect(
-    repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
+    repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
 ) -> Dict[str, object]:
     proofs = validate_repo(repo)
     proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
     try:
-        details, target_proofs = inspect_target(repo, target, branch, base_branch, base_sha, target_kind, target_id)
+        details, target_proofs = inspect_target(repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id)
     except ContractError as exc:
         exc.proofs = proofs + exc.proofs
         raise
@@ -625,7 +667,7 @@ def inspect(
 
 
 def cleanup(
-    repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
+    repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
 ) -> Dict[str, object]:
     proofs = validate_repo(repo)
     proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
@@ -655,14 +697,31 @@ def cleanup(
             )
         branch_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(expected_ref))
         if branch_head.returncode == 0:
-            proofs.extend(validate_binding(repo, branch, base_branch, base_sha, target_kind, target_id, branch_head.stdout.strip().lower()))
-        elif branch_head.returncode not in (1, 128):
+            binding_proofs, _ = validate_binding(repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, branch_head.stdout.strip().lower())
+            proofs.extend(binding_proofs)
+        elif branch_head.returncode in (1, 128):
+            retired_head = "refs/dsh/retired-topic-bindings/heads/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+            retired_base = "refs/dsh/retired-topic-bindings/bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+            old_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(retired_head))
+            old_base = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(retired_base))
+            proofs.extend([
+                evidence("命令输出", "git rev-parse <retired-topic-head>^{commit}", command_reference(old_head), "验证旧 topic-only Branch 已退休"),
+                evidence("命令输出", "git rev-parse <retired-topic-base>^{commit}", command_reference(old_base), "验证旧 topic-only Base 已退休"),
+            ])
+            if old_head.returncode or old_base.returncode or old_base.stdout.strip().lower() != base_sha:
+                raise ContractError("BLOCKED", branch, "目标、Branch 与可验证退休记录均缺失，无法确认 cleanup 身份", "使用原始 Evidence 恢复精确注册 Worktree 或人工核对", proofs)
+            proofs.append(evidence("文件", str(target), "absent", "旧 topic-only Worktree 已退休，cleanup 幂等完成"))
+            return result("PASS", "旧 topic-only Worktree 已不存在且退休记录一致；未声称 Work Item/Issue 身份", proofs=proofs)
+        else:
             raise ContractError("FAIL", branch, "无法确认已清理 Branch 状态", "修复 Git Ref 后重试", proofs)
         proofs.append(evidence("文件", str(target), "absent", "目标已不存在，cleanup 幂等完成"))
-        return result("PASS", "Issue Worktree 已不存在且现存 Branch 绑定一致", proofs=proofs)
+        return result("PASS", "Issue Worktree 已不存在且完整身份绑定 Branch 一致", proofs=proofs)
 
     try:
-        details, target_proofs = inspect_target(repo, target, branch, base_branch, base_sha, target_kind, target_id)
+        details, target_proofs = inspect_target(
+            repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id,
+            allow_legacy_cleanup=True,
+        )
     except ContractError as exc:
         exc.proofs = proofs + exc.proofs
         raise
@@ -703,23 +762,18 @@ def cleanup(
             "人工核对精确 Worktree 状态",
             proofs,
         )
-    branch_check = run_git(repo, "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch))
-    if branch_check.returncode != 0:
-        raise ContractError(
-            "FAIL",
-            branch,
-            "cleanup 后 Branch 意外缺失",
-            "从 Git 恢复 Branch 并检查 Repo",
-            proofs,
+    changed = [str(target)]
+    if details["binding_mode"] == "LEGACY_TOPIC_ONLY":
+        retirement_proofs, retirement_changes = retire_legacy_binding(
+            repo, branch, base_branch, base_sha, target_kind, target_id, str(details["head"]).lower()
         )
-    proofs.append(
-        evidence(
-            "命令输出",
-            "git -C {} show-ref --verify --quiet refs/heads/{}".format(repo, branch),
-            command_reference(branch_check),
-            "cleanup 后 Branch 已保留",
-        )
-    )
+        proofs.extend(retirement_proofs)
+        changed.extend(retirement_changes)
+    else:
+        branch_check = run_git(repo, "show-ref", "--verify", "--quiet", "refs/heads/{}".format(branch))
+        if branch_check.returncode != 0:
+            raise ContractError("FAIL", branch, "cleanup 后 Branch 意外缺失", "从 Git 恢复 Branch 并检查 Repo", proofs)
+        proofs.append(evidence("命令输出", "git -C {} show-ref --verify --quiet refs/heads/{}".format(repo, branch), command_reference(branch_check), "identity-bound cleanup 后 Branch 已保留"))
     proofs.append(
         evidence(
             "文件",
@@ -730,10 +784,10 @@ def cleanup(
     )
     return result(
         "PASS",
-        "已安全移除 clean Issue Worktree，并保留 Branch",
-        changed_targets=[str(target)],
+        "已安全移除 clean Issue Worktree" + ("并退休旧 topic-only 绑定" if details["binding_mode"] == "LEGACY_TOPIC_ONLY" else "，并保留身份绑定 Branch"),
+        changed_targets=changed,
         proofs=proofs,
-        details={"repo": str(repo), "worktree": str(target), "branch": branch, "removed": True},
+        details={"repo": str(repo), "worktree": str(target), "branch": branch, "removed": True, "binding_mode": details["binding_mode"]},
     )
 
 
@@ -756,7 +810,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         args = parse_args(argv if argv is not None else sys.argv[1:])
         _, repo, target, branch, target_kind, target_id, base_branch, base_sha = resolve_inputs(args)
         action = {"create": create, "inspect": inspect, "cleanup": cleanup}[args.action]
-        output = action(repo, target, branch, base_branch, base_sha, target_kind, target_id)
+        output = action(repo, target, args.work_item, args.issue, branch, base_branch, base_sha, target_kind, target_id)
     except ContractError as exc:
         output = fail(exc, proofs)
     except Exception as exc:  # 保持契约输出；未知异常不伪装为成功。

@@ -3,7 +3,9 @@
 ## 目的
 
 把一个已归类的父 Work Item 拆为可独立开发、测试和 Review 的 Issue，并为每个 Issue 形成可执行
-Plan。Planning 回答“如何做和如何证明完成”，不执行代码、环境或 Provider 动作。
+Plan。Planning 回答“如何做和如何证明完成”，不执行代码、环境或 Provider 动作。Main Agent 可在本阶段
+按 Analyst、Architect、Planner、Owner 或 Documenter 角色契约直接撰写/协调这些 pre-implementation 产物；
+该权限不延伸到随后开始的 Implementation Delivery。
 
 ## 输入
 

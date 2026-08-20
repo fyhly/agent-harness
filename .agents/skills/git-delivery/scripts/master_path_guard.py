@@ -40,13 +40,13 @@ def git_env() -> Dict[str, str]:
 def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(cwd), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, env=git_env())
 
-def binding_ref(repo: Path, issue_branch: str, base_branch: str, target_kind: str, target_id: str) -> str:
-    ref = "refs/dsh/issue-bases/{}/{}/{}/{}".format(issue_branch, target_kind, target_id, base_branch)
+def binding_ref(repo: Path, work_item: str, issue: str, issue_branch: str, base_branch: str, target_kind: str, target_id: str) -> str:
+    ref = "refs/dsh/issue-bases/{}/{}/{}/{}/{}/{}".format(work_item, issue, issue_branch, target_kind, target_id, base_branch)
     if run_git(repo, "check-ref-format", ref).returncode:
         raise GuardError("BLOCKED", "binding_ref", "Base/Target 绑定不是规范 Git Ref", "使用规范 Branch 与 Target ID")
     return ref
 
-def verify_context(repository_root: Path, worktree_root: Path, target_kind: str, target_id: str, issue_branch: str, base_branch: str, base_sha: str, tree: str) -> Tuple[List[Dict[str, str]], str]:
+def verify_context(repository_root: Path, worktree_root: Path, work_item: str, issue: str, target_kind: str, target_id: str, issue_branch: str, base_branch: str, base_sha: str, tree: str) -> Tuple[List[Dict[str, str]], str]:
     proofs: List[Dict[str, str]] = []
     if target_kind not in ("workspace", "service") or not TARGET_ID_RE.fullmatch(target_id):
         raise GuardError("BLOCKED", "target", "Target kind/id 不规范", "显式提供 workspace|service 与规范 target id")
@@ -94,7 +94,7 @@ def verify_context(repository_root: Path, worktree_root: Path, target_kind: str,
 
     base_commit = run_git(repository_root, "rev-parse", "--verify", "{}^{{commit}}".format(base_sha))
     base_ref = run_git(repository_root, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(base_branch))
-    ref = binding_ref(repository_root, issue_branch, base_branch, target_kind, target_id)
+    ref = binding_ref(repository_root, work_item, issue, issue_branch, base_branch, target_kind, target_id)
     bound = run_git(repository_root, "rev-parse", "--verify", "{}^{{commit}}".format(ref))
     issue_head = run_git(repository_root, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(issue_branch))
     ancestor = run_git(repository_root, "merge-base", "--is-ancestor", base_sha, "refs/heads/{}".format(issue_branch))
@@ -113,10 +113,10 @@ def verify_context(repository_root: Path, worktree_root: Path, target_kind: str,
         raise GuardError("BLOCKED", "tree", "冻结 Tree 对象无效或不精确", "重新 write-tree 并传入完整 Tree SHA", proofs)
     return proofs, ref
 
-def guard_tree(repository_root: Path, worktree_root: Path, target_kind: str, target_id: str, issue_branch: str, base_branch: str, base_sha: str, tree: str) -> Dict[str, object]:
+def guard_tree(repository_root: Path, worktree_root: Path, work_item: str, issue: str, target_kind: str, target_id: str, issue_branch: str, base_branch: str, base_sha: str, tree: str) -> Dict[str, object]:
     repository_root, worktree_root = repository_root.resolve(), worktree_root.resolve()
     base_sha, tree = base_sha.lower(), tree.lower()
-    proofs, ref = verify_context(repository_root, worktree_root, target_kind, target_id, issue_branch, base_branch, base_sha, tree)
+    proofs, ref = verify_context(repository_root, worktree_root, work_item, issue, target_kind, target_id, issue_branch, base_branch, base_sha, tree)
     blocked: List[Tuple[bytes, bytes, bytes]] = []
     if target_kind == "workspace" and base_branch == "master":
         listed = run_git(repository_root, "ls-tree", "-r", "-z", tree, "--", "work")
@@ -131,6 +131,25 @@ def guard_tree(repository_root: Path, worktree_root: Path, target_kind: str, tar
             mode, object_type, _ = fields
             if path not in ALLOWED or mode not in REGULAR_BLOB_MODES or object_type != b"blob":
                 blocked.append((path, mode, object_type))
+        services = run_git(repository_root, "show", "{}:docs/system/services.yaml".format(tree))
+        runbooks = run_git(repository_root, "ls-tree", "-r", "-z", tree, "--", "docs/runbooks")
+        proofs.extend([
+            proof("git show <tree>:docs/system/services.yaml", "exit={}; exact_empty={}".format(services.returncode, services.stdout == b"schema_version: 1\nservices: {}\n"), "验证 master Service 注册表是精确空 mapping"),
+            proof("git ls-tree -r -z <tree> -- docs/runbooks", "exit={}".format(runbooks.returncode), "检查 master 不跟踪具体 Service deployment runbook"),
+        ])
+        if services.returncode or services.stdout != b"schema_version: 1\nservices: {}\n":
+            raise GuardError("BLOCKED", "docs/system/services.yaml", "目标 master Tree 的 services.yaml 不是精确 `services: {}` 空 mapping", "恢复通用精确空 Service 注册表", proofs)
+        if runbooks.returncode:
+            raise GuardError("FAIL", "docs/runbooks", "无法读取冻结 Tree 的 runbook 条目", "修复 Git 对象后重试", proofs)
+        concrete_runbooks = []
+        for entry in (item for item in runbooks.stdout.split(b"\0") if item):
+            _, separator, path = entry.partition(b"\t")
+            if not separator:
+                raise GuardError("FAIL", "docs/runbooks", "无法解析冻结 Tree runbook 条目", "保留对象并排查 Git 输出", proofs)
+            if path.startswith(b"docs/runbooks/") and path.endswith(b"-deployment.md"):
+                concrete_runbooks.append(os.fsdecode(path))
+        if concrete_runbooks:
+            raise GuardError("BLOCKED", "docs/runbooks", "目标 master Tree 含具体 Service deployment runbook：{}".format(sorted(concrete_runbooks)), "只保留 generic README/provider docs；具体部署 Runbook 留在业务分支", proofs)
     if blocked:
         shown = [{"path": os.fsdecode(path), "mode": os.fsdecode(mode), "type": os.fsdecode(object_type)} for path, mode, object_type in sorted(blocked)]
         raise GuardError("BLOCKED", "work/", "目标 master Tree 含非白名单普通 blob：{}".format(shown), "仅保留允许路径的普通 blob README", proofs)
@@ -140,6 +159,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--repository-root", required=True)
     parser.add_argument("--worktree-root", required=True)
+    parser.add_argument("--work-item", required=True)
+    parser.add_argument("--issue", required=True)
     parser.add_argument("--target-kind", choices=("workspace", "service"), required=True)
     parser.add_argument("--target-id", required=True)
     parser.add_argument("--issue-branch", required=True)
@@ -151,7 +172,7 @@ def main() -> int:
         result = {"status": "NOT_CONFIGURED", "summary": "Git CLI 未配置", "changed_targets": [], "evidence": [], "error": {"location": "runtime.git", "cause": "Git CLI 未配置", "fix": "安装 Git"}, "next_action": "安装 Git", "details": {}}
     else:
         try:
-            result = guard_tree(Path(args.repository_root), Path(args.worktree_root), args.target_kind, args.target_id, args.issue_branch, args.base_branch, args.base_sha, args.tree)
+            result = guard_tree(Path(args.repository_root), Path(args.worktree_root), args.work_item, args.issue, args.target_kind, args.target_id, args.issue_branch, args.base_branch, args.base_sha, args.tree)
         except GuardError as exc:
             result = {"status": exc.status, "summary": exc.cause, "changed_targets": [], "evidence": exc.evidence, "error": {"location": exc.location, "cause": exc.cause, "fix": exc.fix}, "next_action": exc.fix, "details": {}}
         except Exception as exc:

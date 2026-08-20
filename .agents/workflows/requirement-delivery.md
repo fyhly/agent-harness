@@ -2,8 +2,10 @@
 
 ## 目的
 
-作为 Intake 后 Requirement 的唯一入口，编排需求包形成、人工确认、实施调度和 Requirement 完成；目录、
-Gate 与下游交付细节只引用各自正式来源，不在本文件重复定义。
+作为 Intake 后 Requirement 的唯一入口，形成需求包、取得人工确认、调度实施并完成 Requirement；目录、
+Gate 与下游交付细节只引用各自正式来源，不在本文件重复定义。Implementation Delivery 开始前，Main Agent
+可按 Owner、Analyst、Architect、Planner 或 Documenter 角色契约直接撰写/协调需求与规划产物；进入该阶段后
+立即切换为只编排边界，不再写实现文件。
 
 ## 输入
 

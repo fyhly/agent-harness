@@ -10,6 +10,8 @@
 - depends_on：`<Milestone ID 列表、NONE 或 UNKNOWN>`
 - execution：`<SEQUENTIAL|PARALLEL_ALLOWED>`
 
+本 Milestone 元数据“状态”是该对象唯一权威生命周期状态；依赖与验收只作为 Gate/Evidence。
+
 ## 目标
 
 <描述该阶段可验收的 Requirement 结果。>
@@ -29,11 +31,11 @@
 
 ## Issue
 
-| Issue | depends_on | Developer Owner | Reviewer | Tester | 状态 |
+| Issue | depends_on | Developer Owner | Reviewer | Tester | 状态镜像（非权威） |
 | --- | --- | --- | --- | --- | --- |
-| `<../../issues/ISSUE-YYYYMMDD-slug.md>` | `<Issue ID、NONE 或 UNKNOWN>` | `<执行者或 UNKNOWN>` | `<独立执行者或 UNKNOWN>` | `<独立执行者或 UNKNOWN>` | `<状态>` |
+| `<../../issues/ISSUE-YYYYMMDD-slug.md>` | `<Issue ID、NONE 或 UNKNOWN>` | `<执行者或 UNKNOWN>` | `<独立执行者或 UNKNOWN>` | `<独立执行者或 UNKNOWN>` | `<子对象状态的只读镜像>` |
 
-本清单中的每个 Issue 必须只归属当前一个 Milestone；同一 Issue 不得同时出现在其他 Milestone 的有效清单中。
+每个 Issue 只能归属当前一个 Milestone。Issue 文件元数据“状态”是唯一权威状态；本表冲突时以子对象为准并修正镜像。
 
 ## Evidence 与进度
 

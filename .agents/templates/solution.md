@@ -9,6 +9,8 @@
 - Content Digest：`<摘要或 UNKNOWN>`
 - 更新日期：`<YYYY-MM-DD>`
 
+本 Solution 元数据“状态”是该对象唯一权威生命周期状态；人工确认只作为 Gate/Evidence。
+
 ## 目标与设计依据
 
 - 目标：`<如何满足 Requirement 的期望结果>`
@@ -28,9 +30,11 @@
 
 ## Milestone 与依赖图
 
-| Milestone | depends_on | execution | Owner | 状态 |
+| Milestone | depends_on | execution | Owner | 状态镜像（非权威） |
 | --- | --- | --- | --- | --- |
-| `<MS-YYYYMMDD-slug 相对链接>` | `<Milestone ID、NONE 或 UNKNOWN>` | `<SEQUENTIAL|PARALLEL_ALLOWED>` | `<执行者或 UNKNOWN>` | `<状态>` |
+| `<MS-YYYYMMDD-slug 相对链接>` | `<Milestone ID、NONE 或 UNKNOWN>` | `<SEQUENTIAL|PARALLEL_ALLOWED>` | `<执行者或 UNKNOWN>` | `<子对象状态的只读镜像>` |
+
+Milestone 自身文件的元数据“状态”是唯一权威状态；本表只便于导航，冲突时以子对象为准并修正镜像。
 
 ## 验收映射
 
@@ -45,11 +49,11 @@
 
 ## 人工确认
 
-- 状态：`<PENDING|CONFIRMED|REJECTED>`
+- Gate 结果：`<PENDING|CONFIRMED|REJECTED>`
 - 确认人：`<人员或 UNKNOWN>`
 - 确认时间：`<时间戳或 UNKNOWN>`
 - 绑定 Requirement Revision / Digest：`<标识和摘要或 UNKNOWN>`
 - 绑定 Solution Revision / Digest：`<标识和摘要或 UNKNOWN>`
 - Evidence：`<可验证引用或 PENDING>`
 
-没有实际人工确认时保持 `PENDING`；Requirement 或 Solution 的绑定内容实质变化后，原确认失效并需重新确认。
+人工确认是 Gate/Evidence，不是第二个 Solution 生命周期状态。没有实际确认时 Gate 保持 `PENDING`；绑定内容实质变化后原 Evidence 失效并需重新确认。
