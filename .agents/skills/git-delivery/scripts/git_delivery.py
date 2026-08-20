@@ -279,9 +279,6 @@ def validate_work_identifiers(work_item: str, issue: str) -> str:
     legacy_issue = LEGACY_ISSUE_RE.fullmatch(issue)
     if not legacy_issue:
         raise DeliveryError("BLOCKED", "issue", "旧 Work Item 只能搭配旧序号 Issue", "使用 ISSUE-<sequence>-slug")
-    if len(legacy_issue.group(1)) == 8:
-        valid_date(legacy_issue.group(1), "issue")
-        raise DeliveryError("BLOCKED", "issue", "日期型 Issue 不能搭配旧 Work Item", "为日期型 Issue 使用日期型 Requirement")
     return legacy_issue.group(2)
 
 

@@ -578,6 +578,18 @@ done
                 self.assertEqual(inspected["status"], "PASS")
                 self.assertEqual(inspected["details"]["branch"], branch)
 
+    def test_legacy_work_item_accepts_eight_digit_issue_sequence(self) -> None:
+        work_item = "REQ-123"
+        issue = "ISSUE-20260230-eight-digit-sequence"
+        branch = "feature/eight-digit-sequence"
+        target = self.workspace / "worktrees" / work_item / "{}-tiny-service".format(issue)
+        target.parent.mkdir()
+        self.git(self.repo, "worktree", "add", "-b", branch, str(target), self.repo_base_sha)
+        self.git(self.repo, "update-ref", "refs/dsh/issue-bases/{}/service/tiny-service/main".format(branch), self.repo_base_sha)
+        inspected = self.invoke("inspect", work_item=work_item, issue=issue)
+        self.assertEqual(inspected["status"], "PASS")
+        self.assertEqual(inspected["details"]["branch"], branch)
+
     def test_date_requirement_workspace_protocol_commit(self) -> None:
         work_item = "REQ-20260820-simplify-workflow"
         issue = "ISSUE-20260820-update-git-rules"

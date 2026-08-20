@@ -124,8 +124,9 @@ details: 已解析的 Repo、Worktree、Branch、HEAD 与 clean 状态；不适�
 - `create` 与 `cleanup` 幂等；同一 Work Item、同一 Service 的不同 Issue 使用独立 Branch 和路径。
 - `cleanup` 先检查 tracked、staged 与 untracked 变更；dirty 时返回 `BLOCKED`，从不使用 `--force`，
   从不删除 Branch，也不运行覆盖面更大的 `worktree prune`。
-- 同一精确目标的写动作必须由调用方串行化；不同 Issue 可独立执行。失败时保留 Branch/Worktree
-  作为恢复入口，并在结构化错误中给出修复动作。
+- 同一精确目标的写动作必须由调用方串行化；不同 Issue 可独立执行。`update-ref` 或 `worktree add` 非零/
+  超时时回读 Branch、Binding Ref、worktree registration 与目标路径，在 `changed_targets` 中分别报告每项已观察副作用，并要求
+  依据 observed 状态恢复，禁止盲目重试。
 - 不触碰默认分支内容，不 Push，不创建 PR，不调用 CI/CD，不执行 Production 动作。
 
 ## Provider 与运行时

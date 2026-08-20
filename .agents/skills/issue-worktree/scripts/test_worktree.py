@@ -93,6 +93,29 @@ exec "$REAL_GIT" "$@"
         env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "RACE_REPO": str(self.repo), "ALT_SHA": alternate, "OLD_SHA": self.repo_base_sha})
         return env
 
+    def post_success_failure_env(self, mode: str) -> dict:
+        wrapper_dir = self.base / "git-wrapper-post-success-{}".format(mode)
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+matched=0
+case "$FAIL_MODE:$*" in
+  update-ref:*\ update-ref\ *) matched=1 ;;
+  worktree-add:*\ worktree\ add\ *) matched=1 ;;
+esac
+"$REAL_GIT" "$@"
+status=$?
+if [ "$status" -eq 0 ] && [ "$matched" -eq 1 ]; then exit 42; fi
+exit "$status"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "FAIL_MODE": mode})
+        return env
+
     def invoke(
         self,
         action: str,
@@ -321,6 +344,44 @@ exec "$REAL_GIT" "$@"
             self.assertEqual(checked.returncode, 1)
         self.assertEqual(failed["changed_targets"], [])
 
+    def test_update_ref_success_then_error_reports_observed_refs(self) -> None:
+        issue = "ISSUE-005-ref-reconcile"
+        failed = self.invoke("create", issue=issue, env=self.post_success_failure_env("update-ref"))
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertEqual(failed["details"]["observed_branch_sha"], self.repo_base_sha)
+        self.assertEqual(failed["details"]["observed_binding_sha"], self.repo_base_sha)
+        self.assertFalse(failed["details"]["target_exists"])
+        self.assertFalse(failed["details"]["worktree_registered"])
+        self.assertEqual(
+            failed["changed_targets"],
+            [
+                "refs/heads/feature/ref-reconcile@{}".format(self.repo_base_sha),
+                "refs/dsh/issue-bases/feature/ref-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
+            ],
+        )
+        self.assertIn("禁止盲目重试", failed["next_action"])
+
+    def test_worktree_add_success_then_error_reports_target_and_registration(self) -> None:
+        issue = "ISSUE-006-worktree-reconcile"
+        failed = self.invoke("create", issue=issue, env=self.post_success_failure_env("worktree-add"))
+        self.assertEqual(failed["status"], "FAIL")
+        self.assertEqual(failed["details"]["observed_branch_sha"], self.repo_base_sha)
+        self.assertEqual(failed["details"]["observed_binding_sha"], self.repo_base_sha)
+        self.assertTrue(failed["details"]["target_exists"])
+        self.assertTrue(failed["details"]["worktree_registered"])
+        target = str((self.workspace / "worktrees/REQ-001/{}-tiny-service".format(issue)).resolve())
+        self.assertEqual(
+            failed["changed_targets"],
+            [
+                "refs/heads/feature/worktree-reconcile@{}".format(self.repo_base_sha),
+                "refs/dsh/issue-bases/feature/worktree-reconcile/service/tiny-service/main@{}".format(self.repo_base_sha),
+                "worktree-registration:{}".format(target),
+                target,
+            ],
+        )
+        self.assertIn("禁止盲目重试", failed["next_action"])
+        self.assertEqual(self.invoke("inspect", issue=issue)["status"], "PASS")
+
     def test_target_kind_is_explicit_and_service_named_workspace_is_unambiguous(self) -> None:
         self.assertEqual(self.invoke("inspect", target_kind="workspace", service="workspace")["status"], "BLOCKED")
         service_repo = self.workspace / "repos" / "workspace"
@@ -340,13 +401,18 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(workspace["status"], "PASS")
         self.assertNotEqual(created["details"]["repo"], workspace["details"]["repo"])
 
+    def test_legacy_work_item_accepts_eight_digit_issue_sequence(self) -> None:
+        issue = "ISSUE-20260230-eight-digit-sequence"
+        created = self.invoke("create", issue=issue)
+        self.assertEqual(created["status"], "PASS")
+        self.assertEqual(created["details"]["branch"], "feature/eight-digit-sequence")
+        self.assertEqual(self.invoke("cleanup", issue=issue)["status"], "PASS")
+
     def test_invalid_dates_cross_family_and_partial_base_are_blocked(self) -> None:
         cases = [
             ("REQ-20260230-bad-date", "ISSUE-20260820-valid-date"),
             ("REQ-20260820-valid", "ISSUE-20261301-bad-date"),
             ("REQ-20260820-valid", "ISSUE-001-legacy"),
-            ("REQ-001", "ISSUE-20260820-dated"),
-            ("BUG-001", "ISSUE-20260820-dated"),
         ]
         for work_item, issue in cases:
             with self.subTest(work_item=work_item, issue=issue):

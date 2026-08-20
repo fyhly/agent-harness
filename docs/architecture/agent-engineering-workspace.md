@@ -135,11 +135,13 @@ Requirement
 
 ```text
 LOCAL_READY
-→ Commit
+→ Local Verify
+→ Commit SHA
+→ Independent Review
 → Push
 → Draft PR
 → required CI
-→ 独立 Reviewer Loop
+→ Formal Testing
 → READY_TO_MERGE
 ```
 

@@ -110,16 +110,29 @@ def git_env() -> Dict[str, str]:
     return env
 
 
-def run_git(cwd: Path, *args: str, input_text: Optional[str] = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", str(cwd), *args],
-        input=input_text,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        check=False,
-        env=git_env(),
-    )
+def run_git(cwd: Path, *args: str, input_text: Optional[str] = None, reconcile_timeout: bool = False) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            input=input_text,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            env=git_env(),
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        if reconcile_timeout:
+            stdout, stderr = exc.stdout or "", exc.stderr or ""
+            if isinstance(stdout, bytes):
+                stdout = stdout.decode(errors="replace")
+            if isinstance(stderr, bytes):
+                stderr = stderr.decode(errors="replace")
+            completed = subprocess.CompletedProcess(["git", "-C", str(cwd), *args], 124, stdout, "{}\ntimeout=30s; 动作可能已产生副作用".format(stderr).strip())
+            completed.timed_out = True
+            return completed
+        raise ContractError("FAIL", "git.{}".format(args[0] if args else "command"), "Git 命令在 30 秒内未完成", "先 inspect 实际 Git 状态，禁止盲目重试") from exc
 
 
 def command_reference(proc: subprocess.CompletedProcess) -> str:
@@ -206,9 +219,6 @@ def validate_work_identifiers(work_item: str, issue: str) -> str:
     legacy_issue = LEGACY_ISSUE_RE.fullmatch(issue)
     if not legacy_issue:
         raise ContractError("BLOCKED", "issue", "旧 Work Item 只能搭配旧序号 Issue", "使用 ISSUE-<sequence>-slug")
-    if len(legacy_issue.group(1)) == 8:
-        valid_date(legacy_issue.group(1), "issue")
-        raise ContractError("BLOCKED", "issue", "日期型 Issue 不能搭配旧 Work Item", "为日期型 Issue 使用日期型 Requirement")
     return legacy_issue.group(2)
 
 
@@ -336,13 +346,14 @@ def validate_binding(repo: Path, branch: str, base_branch: str, base_sha: str, t
     return proofs
 
 
-def create_branch_binding(repo: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
+def create_branch_binding(repo: Path, target: Path, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
     ref = binding_ref(repo, branch, base_branch, target_kind, target_id)
     transaction = "start\nverify refs/heads/{base} {sha}\ncreate refs/heads/{branch} {sha}\ncreate {binding} {sha}\nprepare\ncommit\n".format(base=base_branch, branch=branch, binding=ref, sha=base_sha)
-    proc = run_git(repo, "update-ref", "--stdin", input_text=transaction)
+    proc = run_git(repo, "update-ref", "--stdin", input_text=transaction, reconcile_timeout=True)
     proof = evidence("命令输出", "git update-ref --stdin <atomic branch+binding create>", command_reference(proc), "原子创建 Issue Branch 与 Base/Target 绑定 Ref")
     if proc.returncode:
-        raise ContractError("FAIL", branch, "无法原子创建 Issue Branch 与绑定 Ref", "检查 Ref 冲突后重试", [proof])
+        details, observed_proofs = observe_creation_state(repo, target, branch, ref)
+        raise ContractError("FAIL", branch, "Branch/Binding 创建命令失败或超时；已回读实际状态", "依据 observed 状态恢复；禁止盲目重试", [proof] + observed_proofs, changed_targets=observed_creation_changes(details, include_refs=True), details=details)
     return [proof]
 
 
@@ -380,6 +391,44 @@ def find_target_record(records: List[Dict[str, str]], target: Path) -> Optional[
         if "worktree" in record and Path(record["worktree"]).resolve() == target.resolve(strict=False):
             return record
     return None
+
+
+def observe_creation_state(repo: Path, target: Path, branch: str, binding: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
+    expected_ref = "refs/heads/{}".format(branch)
+    branch_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(expected_ref))
+    bound = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(binding))
+    records, registration_proof = read_worktree_records(repo)
+    record = find_target_record(records, target)
+    details = {
+        "branch": branch,
+        "observed_branch_sha": branch_head.stdout.strip().lower() if branch_head.returncode == 0 else None,
+        "binding_ref": binding,
+        "observed_binding_sha": bound.stdout.strip().lower() if bound.returncode == 0 else None,
+        "worktree_registered": record is not None,
+        "registered_branch": record.get("branch") if record else None,
+        "target_exists": target.exists(),
+        "worktree": str(target),
+    }
+    proofs = [
+        evidence("命令输出", "git rev-parse <issue-ref>^{commit}", command_reference(branch_head), "失败后回读 Issue Branch"),
+        evidence("命令输出", "git rev-parse <binding-ref>^{commit}", command_reference(bound), "失败后回读 Binding Ref"),
+        registration_proof,
+        evidence("文件", str(target), "exists={}".format(details["target_exists"]), "失败后回读目标路径"),
+    ]
+    return details, proofs
+
+
+def observed_creation_changes(details: Dict[str, object], include_refs: bool) -> List[str]:
+    changed: List[str] = []
+    if include_refs and details["observed_branch_sha"]:
+        changed.append("refs/heads/{}@{}".format(details["branch"], details["observed_branch_sha"]))
+    if include_refs and details["observed_binding_sha"]:
+        changed.append("{}@{}".format(details["binding_ref"], details["observed_binding_sha"]))
+    if details["worktree_registered"]:
+        changed.append("worktree-registration:{}".format(details["worktree"]))
+    if details["target_exists"]:
+        changed.append(str(details["worktree"]))
+    return changed
 
 
 def inspect_target(
@@ -526,21 +575,25 @@ def create(
         proofs.extend(validate_binding(repo, branch, base_branch, base_sha, target_kind, target_id, branch_head.stdout.strip().lower()))
     else:
         proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=True))
-        proofs.extend(create_branch_binding(repo, branch, base_branch, base_sha, target_kind, target_id))
+        proofs.extend(create_branch_binding(repo, target, branch, base_branch, base_sha, target_kind, target_id))
 
     item_dir = target.parent
     item_dir.mkdir(exist_ok=True)
     command = ("worktree", "add", str(target), branch)
-    proc = run_git(repo, *command)
+    proc = run_git(repo, *command, reconcile_timeout=True)
     proofs.append(evidence("命令输出", "git -C {} {}".format(repo, " ".join(command)), command_reference(proc), "从已绑定的精确 Base SHA 创建 Git Worktree"))
     if proc.returncode:
-        if not target.exists():
+        ref = binding_ref(repo, branch, base_branch, target_kind, target_id)
+        details, observed_proofs = observe_creation_state(repo, target, branch, ref)
+        details["base_sha"] = base_sha
+        proofs.extend(observed_proofs)
+        changed = observed_creation_changes(details, include_refs=not branch_exists)
+        if not details["target_exists"] and not details["worktree_registered"]:
             try:
                 item_dir.rmdir()
             except OSError:
                 pass
-        created_refs = [] if branch_exists else [expected_ref, binding_ref(repo, branch, base_branch, target_kind, target_id)]
-        raise ContractError("FAIL", str(target), "Git Worktree 创建失败", "保留已创建 Ref；根据 Evidence 修复后重试", proofs, changed_targets=created_refs, details={"branch": branch, "base_sha": base_sha, "binding_ref": created_refs[-1] if created_refs else None})
+        raise ContractError("FAIL", str(target), "Git Worktree 创建命令失败或超时；已回读实际状态", "依据 observed 状态恢复；禁止盲目重试", proofs, changed_targets=changed, details=details)
     changed = [str(target)] + ([] if branch_exists else [expected_ref, binding_ref(repo, branch, base_branch, target_kind, target_id)])
     try:
         details, target_proofs = inspect_target(repo, target, branch, base_branch, base_sha, target_kind, target_id)

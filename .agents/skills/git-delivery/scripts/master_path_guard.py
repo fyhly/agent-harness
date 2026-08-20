@@ -13,6 +13,7 @@ import sys
 from typing import Dict, List, Optional, Tuple
 
 ALLOWED = {b"work/README.md", b"work/requirements/README.md", b"work/bugs/README.md", b"work/incidents/README.md", b"work/tech-debt/README.md", b"work/maintenance/README.md"}
+REGULAR_BLOB_MODES = {b"100644"}
 SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 TARGET_ID_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 
@@ -116,16 +117,23 @@ def guard_tree(repository_root: Path, worktree_root: Path, target_kind: str, tar
     repository_root, worktree_root = repository_root.resolve(), worktree_root.resolve()
     base_sha, tree = base_sha.lower(), tree.lower()
     proofs, ref = verify_context(repository_root, worktree_root, target_kind, target_id, issue_branch, base_branch, base_sha, tree)
-    blocked: List[bytes] = []
+    blocked: List[Tuple[bytes, bytes, bytes]] = []
     if target_kind == "workspace" and base_branch == "master":
-        listed = run_git(repository_root, "ls-tree", "-r", "-z", "--name-only", tree, "--", "work")
-        proofs.append(proof("git ls-tree -r -z --name-only <tree> -- work", "exit={}".format(listed.returncode), "检查冻结目标 Tree 的 work/ 路径"))
+        listed = run_git(repository_root, "ls-tree", "-r", "-z", tree, "--", "work")
+        proofs.append(proof("git ls-tree -r -z <tree> -- work", "exit={}".format(listed.returncode), "检查冻结目标 Tree 的 work/ mode/type/path"))
         if listed.returncode:
-            raise GuardError("FAIL", "tree", "无法读取冻结 Tree 的 work/ 路径", "修复 Git 对象后重试", proofs)
-        blocked = sorted(path for path in listed.stdout.split(b"\0") if path and path not in ALLOWED)
+            raise GuardError("FAIL", "tree", "无法读取冻结 Tree 的 work/ 条目", "修复 Git 对象后重试", proofs)
+        for entry in (item for item in listed.stdout.split(b"\0") if item):
+            header, separator, path = entry.partition(b"\t")
+            fields = header.split()
+            if not separator or len(fields) != 3:
+                raise GuardError("FAIL", "tree", "无法解析冻结 Tree 条目", "保留对象并排查 Git 输出", proofs)
+            mode, object_type, _ = fields
+            if path not in ALLOWED or mode not in REGULAR_BLOB_MODES or object_type != b"blob":
+                blocked.append((path, mode, object_type))
     if blocked:
-        shown = [os.fsdecode(path) for path in blocked]
-        raise GuardError("BLOCKED", "work/", "目标 master Tree 跟踪了 Work Item 实例：{}".format(shown), "从冻结目标 Tree 移除实例；仅保留允许 README", proofs)
+        shown = [{"path": os.fsdecode(path), "mode": os.fsdecode(mode), "type": os.fsdecode(object_type)} for path, mode, object_type in sorted(blocked)]
+        raise GuardError("BLOCKED", "work/", "目标 master Tree 含非白名单普通 blob：{}".format(shown), "仅保留允许路径的普通 blob README", proofs)
     return {"status": "PASS", "summary": "冻结 Tree 已通过 master path guard" if target_kind == "workspace" and base_branch == "master" else "已验证目标绑定；master path guard 不适用", "changed_targets": [], "evidence": proofs, "error": None, "next_action": None, "details": {"blocked_paths": [], "tree": tree, "binding_ref": ref, "target_kind": target_kind, "base_branch": base_branch}}
 
 def main() -> int:

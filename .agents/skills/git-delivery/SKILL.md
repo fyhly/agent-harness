@@ -138,9 +138,9 @@ SHA、namespaced Binding Ref 与 ancestry；不信任环境注入的 Git 路径�
 `target_kind`/`target_id`、Issue Branch、Base Branch/SHA 一并传入。Guard 重新验证 canonical Git Context 与
 Binding Ref，只有已验证 `target_kind=workspace` 且 `base_branch=master` 时应用 `work/` 限制。
 
-Guard 以 `git ls-tree -r -z --name-only <tree> -- work` 检查 exact Tree；只允许 `work/README.md` 以及
-requirements、bugs、incidents、tech-debt、maintenance 五类目录的 `README.md`。其他 `work/` 路径（包括
-特殊字符路径及 rename 进入的实例）返回 `BLOCKED`。独立 CLI 仅用于诊断；Git Delivery 不依赖调用方先跑
+Guard 以 `git ls-tree -r -z <tree> -- work` 检查 exact Tree 的 mode/type/path；只允许 `work/README.md`
+以及 requirements、bugs、incidents、tech-debt、maintenance 五类目录 mode `100644` 的普通 blob `README.md`。白名单路径
+若为 executable blob、symlink、gitlink 或非 blob，以及其他 `work/` 路径（包括特殊字符路径及 rename 进入的实例）均返回 `BLOCKED`。独立 CLI 仅用于诊断；Git Delivery 不依赖调用方先跑
 Guard，因此不存在 guard 后再 stage 的窗口。
 
 ## 输出契约

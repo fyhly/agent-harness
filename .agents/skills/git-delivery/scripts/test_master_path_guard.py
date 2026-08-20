@@ -65,6 +65,24 @@ class MasterPathGuardTest(unittest.TestCase):
         self.assertEqual(result["status"], "PASS")
         self.assertEqual(result["details"]["tree"], self.tree())
 
+    def test_master_rejects_executable_symlink_and_gitlink_at_allowed_path(self):
+        allowed = self.worktree / "work/README.md"
+        allowed.parent.mkdir(parents=True)
+        allowed.write_text("# Protocol\n", encoding="utf-8")
+        self.git(self.worktree, "add", "work/README.md")
+        self.git(self.worktree, "update-index", "--chmod=+x", "work/README.md")
+        self.assertEqual(self.invoke()["status"], "BLOCKED")
+
+        self.git(self.worktree, "reset", "--hard", "HEAD")
+        allowed.parent.mkdir(parents=True)
+        allowed.symlink_to("../README.md")
+        self.git(self.worktree, "add", "work/README.md")
+        self.assertEqual(self.invoke()["status"], "BLOCKED")
+
+        self.git(self.worktree, "reset", "--hard", "HEAD")
+        self.git(self.worktree, "update-index", "--add", "--cacheinfo", "160000,{},work/README.md".format(self.base_sha))
+        self.assertEqual(self.invoke()["status"], "BLOCKED")
+
     def test_master_rejects_instances_and_special_paths_but_verified_business_base_allows(self):
         for path in ("work/requirements/REQ-20260820-example/requirement.md", "work/bugs/BUG-001/bad\nname.md"):
             target = self.worktree / path
