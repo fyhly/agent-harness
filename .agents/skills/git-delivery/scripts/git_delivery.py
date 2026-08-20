@@ -124,7 +124,7 @@ def command_reference(proc: subprocess.CompletedProcess, hide_output: bool = Fal
 
 
 def canonical_remote_target(remote_target: str, cwd: Optional[Path] = None) -> str:
-    if not remote_target or any(character in remote_target for character in "\r\n\0"):
+    if not remote_target or any(ord(character) < 32 or ord(character) == 127 for character in remote_target):
         raise DeliveryError("BLOCKED", "remote.target", "Remote Target 不是安全的单行地址", "配置无控制字符的唯一 Push Target")
     try:
         parsed = urlsplit(remote_target)
@@ -140,12 +140,26 @@ def canonical_remote_target(remote_target: str, cwd: Optional[Path] = None) -> s
         return str((path if path.is_absolute() else base / path).resolve(strict=False))
     if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*::", remote_target):
         raise DeliveryError("BLOCKED", "remote.target", "Git remote helper transport 不受支持", "仅使用本地/file、scp-like/ssh、http 或 https transport")
-    scp = re.fullmatch(r"(?:(?P<identity>[^@/:\s]+)@)?(?P<host>[^/:\s]+):(?P<path>.+)", remote_target)
-    if scp and "://" not in remote_target:
-        if scp.group("identity") and "%" in scp.group("identity"):
+    first_colon = remote_target.find(":")
+    first_slash = remote_target.find("/")
+    if "://" not in remote_target and first_colon >= 0 and (first_slash < 0 or first_colon < first_slash):
+        authority, path = remote_target.split(":", 1)
+        if authority.count("@") > 1:
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like Target 含额外 @", "使用唯一的 [user@]host:path")
+        identity, separator, host = authority.partition("@")
+        if not separator:
+            host, identity = identity, None
+        if not host or not path or (identity is not None and not identity):
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like Target 的 identity、host 或 path 为空", "使用明确的 [user@]host:path")
+        if host.startswith("-") or (identity is not None and identity.startswith("-")):
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like identity 或 host 不得以 - 开头", "使用非选项形式的 [user@]host:path")
+        if any(character in "/:@" or character.isspace() for character in host) or (
+            identity is not None and any(character in "/:@" or character.isspace() for character in identity)
+        ):
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like identity 或 host 结构不明确", "使用唯一且无空白的 [user@]host:path")
+        if identity is not None and "%" in identity:
             raise DeliveryError("BLOCKED", "remote.target", "scp-like percent-encoded userinfo 可能包含凭据", "SSH/scp 仅允许未转义 username 且不得包含 password")
-        identity = "{}@".format(scp.group("identity")) if scp.group("identity") else ""
-        return "{}{}:{}".format(identity, scp.group("host").lower(), scp.group("path"))
+        return "{}{}:{}".format("{}@".format(identity) if identity else "", host.lower(), path)
     if scheme:
         if scheme not in {"ssh", "http", "https"}:
             raise DeliveryError("BLOCKED", "remote.target", "Remote Target transport 不受支持：{}".format(scheme), "仅使用本地/file、scp-like/ssh、http 或 https transport")
@@ -680,6 +694,7 @@ def read_remote_default_branch(
         target,
         "ls-remote",
         "--symref",
+        "--",
         remote_target,
         "HEAD",
         remote_action=True,
@@ -865,6 +880,7 @@ def read_remote_refs(
         target,
         "ls-remote",
         "--refs",
+        "--",
         remote_target,
         remote_action=True,
         isolated_transport=True,
@@ -1127,6 +1143,7 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
         "--no-atomic",
         "--no-push-option",
         "--porcelain",
+        "--",
         remote_target,
         refspec,
     )

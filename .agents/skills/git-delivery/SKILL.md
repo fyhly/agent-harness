@@ -126,7 +126,9 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
   只读 alternate 获取待推对象；未知或不支持的 object format 返回 `BLOCKED`。隔离 transport 不继承
   `credential.helper`、proxy、TLS 或 `core.sshCommand` 的 system/global/local 配置及对应环境覆盖，也不读取
   `url.*.insteadOf` / `pushInsteadOf`；依赖这些配置的访问会明确失败，绝不回退到原 Repo transport 配置。
-  命令级负向选项关闭 all、tags、follow-tags、prune、delete、force、递归 Submodule、签名和
+  scp-like Target 严格限制为 `[user@]host:path`，拒绝额外 `@`、空或歧义 identity/host、以 `-` 开头的
+  identity/host 及控制字符；保留 relative/absolute path 语义。`ls-remote` 与 `push` 在 Git 支持的位置均以
+  `--` 终止选项。命令级负向选项关闭 all、tags、follow-tags、prune、delete、force、递归 Submodule、签名和
   Push Option，只向该冻结 URL 执行同名 Branch 的 `--porcelain` Push，不再以可变 Remote 名作为写目标。
   动作后重新解析 Remote 指纹，
   并用 `ls-remote --refs` 分别回读冻结 Target 与任何替换 Target；Target 被替换时整体 `FAIL`，替换 Target

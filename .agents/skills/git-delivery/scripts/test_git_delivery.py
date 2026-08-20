@@ -601,7 +601,7 @@ exec "$REAL_GIT" "$@"
                     for key in ("credential.helper", "http.proxy", "http.sslVerify", "core.sshCommand"):
                         configured = delivery.run_git(self.target, "config", "--get", key, isolated_transport=True)
                         self.assertNotEqual(configured.returncode, 0, (scope, key, configured.stdout, configured.stderr))
-                    unavailable = delivery.run_git(self.target, "ls-remote", blocked_url, remote_action=True, isolated_transport=True)
+                    unavailable = delivery.run_git(self.target, "ls-remote", "--", blocked_url, remote_action=True, isolated_transport=True)
                     self.assertNotEqual(unavailable.returncode, 0, (scope, unavailable.stdout, unavailable.stderr))
                 finally:
                     os.environ.clear()
@@ -619,7 +619,7 @@ exec "$REAL_GIT" "$@"
         self.git(source, "branch", "-M", "main")
         self.run_ok("git", "init", "--bare", "--object-format=sha256", str(remote))
         source_sha = self.git(source, "rev-parse", "HEAD").stdout.strip()
-        pushed = delivery.run_git(source, "push", str(remote), "{}:refs/heads/main".format(source_sha), remote_action=True, isolated_transport=True)
+        pushed = delivery.run_git(source, "push", "--", str(remote), "{}:refs/heads/main".format(source_sha), remote_action=True, isolated_transport=True)
         self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
         sha = self.git(remote, "rev-parse", "refs/heads/main").stdout.strip()
         self.assertEqual(sha, source_sha)
@@ -675,6 +675,32 @@ exec "$REAL_GIT" "$@"
         self.assertTrue(all("status=FAIL" in item["reference"] and "ref_count=0" in item["reference"] for item in remote_evidence))
         self.assertTrue(all("output=" not in item["reference"] for item in remote_evidence))
 
+    def test_malformed_scp_targets_block_before_transport(self) -> None:
+        malformed_targets = (
+            "-oProxyCommand=visible-command:repo",
+            "-user@example.invalid:repo",
+            "user@-example.invalid:repo",
+            "user@extra@example.invalid:repo",
+            "@example.invalid:repo",
+            "user@:repo",
+            ":repo",
+            "example.invalid:",
+        )
+        for remote_target in malformed_targets:
+            with self.subTest(remote_target=remote_target):
+                self.git(self.target, "config", "remote.origin.pushurl", remote_target)
+                blocked = self.invoke("inspect")
+                self.assertEqual(blocked["status"], "BLOCKED", blocked)
+                self.assertEqual(blocked["error"]["location"], "remote.target")
+                self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in blocked["evidence"]))
+                self.assertNotIn(remote_target, json.dumps(blocked, ensure_ascii=False))
+
+        for remote_target in ("example.invalid:repo\x1b", "user\texample.invalid:repo"):
+            with self.subTest(remote_target=repr(remote_target)):
+                with self.assertRaises(delivery.DeliveryError) as raised:
+                    delivery.canonical_remote_target(remote_target)
+                self.assertEqual(raised.exception.status, "BLOCKED")
+
     def test_scp_path_semantics_and_username_are_part_of_target_identity(self) -> None:
         relative = delivery.canonical_remote_target("alice@EXAMPLE.invalid:team/repo.git")
         absolute = delivery.canonical_remote_target("alice@EXAMPLE.invalid:/team/repo.git")
@@ -719,6 +745,7 @@ exec "$REAL_GIT" "$@"
             result = delivery.run_git(
                 self.target,
                 "ls-remote",
+                "--",
                 delivery.canonical_remote_target("EXAMPLE.invalid:team/repo.git"),
                 remote_action=True,
                 isolated_transport=True,
