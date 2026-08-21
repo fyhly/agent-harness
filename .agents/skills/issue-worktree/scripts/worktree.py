@@ -103,8 +103,15 @@ def fail(exc: ContractError, proofs: Optional[List[Dict[str, str]]] = None) -> D
 
 def git_env() -> Dict[str, str]:
     env = os.environ.copy()
+    unsafe = {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE", "GIT_NAMESPACE", "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_OPTIONAL_LOCKS", "GIT_ATTR_NOSYSTEM", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+        "GIT_LITERAL_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    }
     for name in list(env):
-        if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE"} or name.startswith("GIT_CONFIG"):
+        if name in unsafe or name.startswith("GIT_CONFIG"):
             env.pop(name, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
@@ -114,7 +121,7 @@ def git_env() -> Dict[str, str]:
 def run_git(cwd: Path, *args: str, input_text: Optional[str] = None, reconcile_timeout: bool = False) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
-            ["git", "--no-replace-objects", "-C", str(cwd), *args],
+            ["git", "--no-replace-objects", "-c", "core.hooksPath={}".format(os.devnull), "-C", str(cwd), *args],
             input=input_text,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -139,6 +146,30 @@ def run_git(cwd: Path, *args: str, input_text: Optional[str] = None, reconcile_t
 def command_reference(proc: subprocess.CompletedProcess) -> str:
     output = (proc.stdout + proc.stderr).strip().replace("\n", " | ")
     return "exit={}; output={}".format(proc.returncode, output[:1000] or "<empty>")
+
+
+def direct_ref_oid(repo: Path, reference: str, object_type: str = "commit", missing_ok: bool = False) -> Optional[str]:
+    symbolic = run_git(repo, "symbolic-ref", "--quiet", reference)
+    if symbolic.returncode == 0:
+        raise ContractError("BLOCKED", reference, "协议 Ref 必须是 direct ref，不能是 symbolic ref", "修复协议 Ref 后重试")
+    if symbolic.returncode != 1:
+        raise ContractError("BLOCKED", reference, "无法验证协议 Ref 类型", "修复 Git ref database 后重试")
+    listed = run_git(repo, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "--count=2", reference)
+    rows = [row.split("\0") for row in listed.stdout.splitlines() if row]
+    if listed.returncode or any(len(row) != 3 for row in rows):
+        raise ContractError("BLOCKED", reference, "无法直接读取协议 Ref", "修复 Git ref database 后重试")
+    exact = [row for row in rows if row[0] == reference]
+    if not exact:
+        if missing_ok:
+            return None
+        raise ContractError("BLOCKED", reference, "协议 Ref 不存在", "恢复精确 direct ref 后重试")
+    if len(exact) != 1 or exact[0][2] or not SHA_RE.fullmatch(exact[0][1]):
+        raise ContractError("BLOCKED", reference, "协议 Ref 不是唯一有效 direct ref", "修复 Git ref database 后重试")
+    oid = exact[0][1].lower()
+    typed = run_git(repo, "cat-file", "-t", oid)
+    if typed.returncode or typed.stdout.strip() != object_type:
+        raise ContractError("BLOCKED", reference, "协议 Ref 未直接指向 {}".format(object_type), "修复协议 Ref 后重试")
+    return oid
 
 
 def inside(root: Path, candidate: Path) -> bool:
@@ -285,24 +316,43 @@ def reject_replace_and_grafts(repo: Path) -> List[Dict[str, str]]:
     return proofs
 
 
-def reject_foreign_identity_refs(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
+def reject_foreign_identity_refs(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, target_kind: str, target_id: str, allow_retired: bool = False) -> List[Dict[str, str]]:
     suffix = "/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
-    foreign = []
+    foreign, retired, symbolic = [], [], []
     proofs = []
     for namespace in ("refs/dsh/issue-bases", "refs/dsh/retired-topic-bindings/heads", "refs/dsh/retired-topic-bindings/bases"):
-        listed = run_git(repo, "for-each-ref", "--format=%(refname)", namespace)
-        proofs.append(evidence("命令输出", "git for-each-ref {}".format(namespace), command_reference(listed), "枚举同 Branch/Target/Base 的完整身份 refs"))
+        listed = run_git(repo, "for-each-ref", "--format=%(refname)%00%(symref)", namespace)
+        proofs.append(evidence("命令输出", "git for-each-ref {}".format(namespace), command_reference(listed), "枚举同 Branch/Target/Base 的 direct 身份 refs"))
         if listed.returncode:
             raise ContractError("BLOCKED", "identity_refs", "无法枚举完整身份 refs", "修复 Git ref database 后重试", proofs)
         prefix = namespace + "/"
-        for reference in listed.stdout.splitlines():
+        for row in listed.stdout.splitlines():
+            fields = row.split("\0")
+            if len(fields) != 2:
+                raise ContractError("BLOCKED", "identity_refs", "无法解析协议 refs", "修复 Git ref database 后重试", proofs)
+            reference, symref = fields
             if not reference.endswith(suffix):
                 continue
-            owner = reference[len(prefix):-len(suffix)].strip("/").split("/")
-            if len(owner) == 2 and owner != [work_item, issue]:
+            if symref:
+                symbolic.append(reference)
+            owner_path = reference[len(prefix):-len(suffix)].strip("/")
+            owner = owner_path.split("/") if owner_path else []
+            if namespace.startswith("refs/dsh/retired-topic-bindings"):
+                if owner and (len(owner) != 2 or owner != [work_item, issue]):
+                    foreign.append(reference)
+                else:
+                    retired.append(reference)
+                continue
+            if not owner:  # Exact topic-only binding is handled by the legacy migration gate below.
+                continue
+            if len(owner) != 2 or owner != [work_item, issue]:
                 foreign.append(reference)
+    if symbolic:
+        raise ContractError("BLOCKED", "identity_refs", "协议 marker/binding 不能是 symbolic ref：{}".format(sorted(symbolic)), "修复为精确 direct refs；不得重定向协议操作", proofs)
+    if retired and not allow_retired:
+        raise ContractError("BLOCKED", "retired_markers", "同一 Branch/Target/Base 存在 retired marker：{}".format(sorted(retired)), "仅显式 migrate-retired-binding 可消费 retired marker", proofs)
     if foreign:
-        raise ContractError("BLOCKED", "identity_refs", "同一 Branch/Target/Base 已属于其他 Work Item/Issue：{}".format(sorted(foreign)), "使用原 owner 或新的 Issue topic；禁止创建第二身份", proofs)
+        raise ContractError("BLOCKED", "identity_refs", "同一 Branch/Target/Base 已属于其他或无身份 owner：{}".format(sorted(foreign)), "使用原 owner 或新的 Issue topic；禁止创建第二身份", proofs)
     return proofs
 
 
@@ -344,18 +394,18 @@ def validate_repo(repo: Path) -> List[Dict[str, str]]:
 
 def validate_base(repo: Path, base_branch: str, base_sha: str, require_exact_head: bool) -> List[Dict[str, str]]:
     branch_check = run_git(repo, "check-ref-format", "--branch", base_branch)
-    branch_head = run_git(repo, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(base_branch))
+    branch_head = direct_ref_oid(repo, "refs/heads/{}".format(base_branch))
     commit = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(base_sha))
     proofs = [
         evidence("命令输出", "git check-ref-format --branch <base>", command_reference(branch_check), "验证 Base Branch 规范格式"),
-        evidence("命令输出", "git rev-parse --verify refs/heads/<base>^{commit}", command_reference(branch_head), "读取 Base Branch Commit"),
+        evidence("命令输出", "git for-each-ref + symbolic-ref refs/heads/<base>", "direct_oid={}".format(branch_head), "读取 direct Base Branch Commit"),
         evidence("命令输出", "git rev-parse --verify <base-sha>^{commit}", command_reference(commit), "验证完整 Base SHA 是 Commit"),
     ]
     if branch_check.returncode or branch_check.stdout.strip() != base_branch:
         raise ContractError("BLOCKED", "base_branch", "Base Branch 不是规范 Branch 名", "提供 git check-ref-format 可接受的 Branch", proofs)
-    if branch_head.returncode or commit.returncode or commit.stdout.strip().lower() != base_sha:
+    if commit.returncode or commit.stdout.strip().lower() != base_sha:
         raise ContractError("BLOCKED", "base", "无法验证 Base Branch 或完整 Base SHA", "同步并提供现存 Base Branch/Commit", proofs)
-    if require_exact_head and branch_head.stdout.strip().lower() != base_sha:
+    if require_exact_head and branch_head != base_sha:
         raise ContractError("BLOCKED", "base", "创建前 Base Branch 未精确指向指定 Base SHA", "刷新 Base SHA 后重新创建", proofs)
     return proofs
 
@@ -377,19 +427,19 @@ def legacy_binding_ref(repo: Path, branch: str, base_branch: str, target_kind: s
 
 def validate_binding(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str, allow_legacy_cleanup: bool = False) -> Tuple[List[Dict[str, str]], str]:
     ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
-    bound = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(ref))
+    bound = direct_ref_oid(repo, ref, missing_ok=True)
     ancestor = run_git(repo, "merge-base", "--is-ancestor", base_sha, head)
     proofs = [
-        evidence("命令输出", "git rev-parse --verify <identity-binding-ref>^{commit}", command_reference(bound), "读取完整 Work Item/Issue 身份绑定 Ref"),
+        evidence("命令输出", "git for-each-ref + symbolic-ref <identity-binding-ref>", "direct_oid={}".format(bound or "ABSENT"), "读取完整 Work Item/Issue direct 身份绑定 Ref"),
         evidence("命令输出", "git merge-base --is-ancestor <base-sha> <head>", command_reference(ancestor), "验证绑定 Base SHA 是 Issue HEAD 祖先"),
     ]
-    if bound.returncode == 0 and bound.stdout.strip().lower() != base_sha:
+    if bound is not None and bound != base_sha:
         raise ContractError("BLOCKED", branch, "完整身份绑定存在但 Base SHA 不匹配", "停止 cleanup/复用并核对原始 identity-bound Evidence", proofs)
-    if bound.returncode:
+    if bound is None:
         legacy_ref = legacy_binding_ref(repo, branch, base_branch, target_kind, target_id)
-        legacy = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(legacy_ref))
-        proofs.append(evidence("命令输出", "git rev-parse --verify <legacy-topic-binding-ref>^{commit}", command_reference(legacy), "探测待退休的旧 topic-only 绑定"))
-        if legacy.returncode == 0 and legacy.stdout.strip().lower() == base_sha and ancestor.returncode == 0:
+        legacy = direct_ref_oid(repo, legacy_ref, missing_ok=True)
+        proofs.append(evidence("命令输出", "git for-each-ref + symbolic-ref <legacy-topic-binding-ref>", "direct_oid={}".format(legacy or "ABSENT"), "探测待退休的旧 topic-only direct 绑定"))
+        if legacy == base_sha and ancestor.returncode == 0:
             if allow_legacy_cleanup:
                 return proofs, "LEGACY_TOPIC_ONLY"
             raise ContractError("BLOCKED", branch, "现有 Branch 只有旧 topic-only 绑定，无法证明完整 Work Item/Issue 身份", "先对精确 clean registered Worktree 执行 cleanup 退休旧绑定，再用 create 重建身份绑定", proofs)
@@ -401,7 +451,7 @@ def validate_binding(repo: Path, work_item: str, issue: str, branch: str, base_b
 
 def create_branch_binding(repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
     ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
-    transaction = "start\nverify refs/heads/{base} {sha}\ncreate refs/heads/{branch} {sha}\ncreate {binding} {sha}\nprepare\ncommit\n".format(base=base_branch, branch=branch, binding=ref, sha=base_sha)
+    transaction = "start\noption no-deref\nverify refs/heads/{base} {sha}\ncreate refs/heads/{branch} {sha}\ncreate {binding} {sha}\nprepare\ncommit\n".format(base=base_branch, branch=branch, binding=ref, sha=base_sha)
     proc = run_git(repo, "update-ref", "--stdin", input_text=transaction, reconcile_timeout=True)
     proof = evidence("命令输出", "git update-ref --stdin <atomic branch+binding create>", command_reference(proc), "原子创建 Issue Branch 与 Base/Target 绑定 Ref")
     if proc.returncode:
@@ -430,25 +480,35 @@ def observe_retirement_state(repo: Path, target: Path, work_item: str, issue: st
     retired_head, retired_base = retirement_refs(work_item, issue, branch, base_branch, target_kind, target_id)
     legacy_retired_head, legacy_retired_base = legacy_retirement_refs(branch, base_branch, target_kind, target_id)
     refs = {
-        "branch_sha": ("refs/heads/{}".format(branch), run_git(repo, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(branch))),
-        "identity_sha": (identity, run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(identity))),
-        "legacy_sha": (legacy, run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(legacy))),
-        "retired_head_sha": (retired_head, run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(retired_head))),
-        "retired_base_sha": (retired_base, run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(retired_base))),
-        "legacy_retired_head_sha": (legacy_retired_head, run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(legacy_retired_head))),
-        "legacy_retired_base_sha": (legacy_retired_base, run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(legacy_retired_base))),
+        "branch_sha": "refs/heads/{}".format(branch),
+        "identity_sha": identity,
+        "legacy_sha": legacy,
+        "retired_head_sha": retired_head,
+        "retired_base_sha": retired_base,
+        "legacy_retired_head_sha": legacy_retired_head,
+        "legacy_retired_base_sha": legacy_retired_base,
     }
+    state = {name: direct_ref_oid(repo, reference, missing_ok=True) for name, reference in refs.items()}
     records, registration_proof = read_worktree_records(repo)
     record = find_target_record(records, target)
-    marker_scan = run_git(repo, "for-each-ref", "--format=%(refname)", "refs/dsh/retired-topic-bindings")
+    marker_scan = run_git(repo, "for-each-ref", "--format=%(refname)%00%(symref)", "refs/dsh/retired-topic-bindings")
     if marker_scan.returncode:
         raise ContractError("FAIL", branch, "无法枚举 retired markers", "修复 Git refs 后重试")
     suffix = "/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
-    marker_refs = sorted(ref for ref in marker_scan.stdout.splitlines() if ref.endswith(suffix))
-    state = {name: proc.stdout.strip().lower() if proc.returncode == 0 else None for name, (_, proc) in refs.items()}
+    marker_refs = []
+    for row in marker_scan.stdout.splitlines():
+        fields = row.split("\0")
+        if len(fields) != 2:
+            raise ContractError("BLOCKED", branch, "无法解析 retired markers", "修复 Git ref database 后重试")
+        reference, symref = fields
+        if reference.endswith(suffix):
+            if symref:
+                raise ContractError("BLOCKED", reference, "retired marker 必须是 direct ref", "修复 marker 后仅由 migrate-retired-binding 消费")
+            marker_refs.append(reference)
+    marker_refs.sort()
     state.update({"worktree_registered": record is not None, "registered_branch": record.get("branch") if record else None, "registered_head": record.get("HEAD", "").lower() if record else None, "target_exists": target.exists(), "worktree": str(target), "identity_ref": identity, "retired_head_ref": retired_head, "retired_base_ref": retired_base, "legacy_retired_head_ref": legacy_retired_head, "legacy_retired_base_ref": legacy_retired_base, "retired_marker_refs": marker_refs, "legacy_ref": legacy})
-    proofs = [evidence("命令输出", "git rev-parse {}^{{commit}}".format(ref), command_reference(proc), "回读 legacy retirement Ref 状态") for ref, proc in refs.values()]
-    proofs.extend([evidence("命令输出", "git for-each-ref refs/dsh/retired-topic-bindings", command_reference(marker_scan), "枚举同 Branch/Target/Base 的全部 retired markers"), registration_proof, evidence("文件", str(target), "exists={}".format(state["target_exists"]), "回读 retirement 后目标路径")])
+    proofs = [evidence("命令输出", "git for-each-ref + symbolic-ref {}".format(reference), "direct_oid={}".format(state[name] or "ABSENT"), "直接回读协议 Ref 状态") for name, reference in refs.items()]
+    proofs.extend([evidence("命令输出", "git for-each-ref refs/dsh/retired-topic-bindings", command_reference(marker_scan), "枚举同 Branch/Target/Base 的全部 direct retired markers"), registration_proof, evidence("文件", str(target), "exists={}".format(state["target_exists"]), "回读 retirement 后目标路径")])
     return state, proofs
 
 
@@ -473,7 +533,7 @@ def retire_legacy_binding(repo: Path, target: Path, work_item: str, issue: str, 
         raise ContractError("BLOCKED", branch, "旧 binding 状态不精确，拒绝猜测、覆盖或重复退休", "核对 identity/legacy/retired refs 后重试", proofs, details=state)
     proofs.extend(validate_retired_target(repo, target, branch, head, state))
     retired_head, retired_base = retirement_refs(work_item, issue, branch, base_branch, target_kind, target_id)
-    transaction = "start\nverify refs/heads/{branch} {head}\ncreate {retired_head} {head}\ncreate {retired_base} {base}\ndelete {legacy} {base}\nprepare\ncommit\n".format(branch=branch, head=head, legacy=state["legacy_ref"], base=base_sha, retired_head=retired_head, retired_base=retired_base)
+    transaction = "start\noption no-deref\nverify refs/heads/{branch} {head}\ncreate {retired_head} {head}\ncreate {retired_base} {base}\ndelete {legacy} {base}\nprepare\ncommit\n".format(branch=branch, head=head, legacy=state["legacy_ref"], base=base_sha, retired_head=retired_head, retired_base=retired_base)
     proc = run_git(repo, "update-ref", "--stdin", input_text=transaction, reconcile_timeout=True)
     command_proof = evidence("命令输出", "git update-ref --stdin <atomic identity-bound retirement prepare>", command_reference(proc), "在精确 clean registered Worktree 上归档完整身份并退休 legacy binding")
     observed, observed_proofs = observe_retirement_state(repo, target, work_item, issue, branch, base_branch, target_kind, target_id)
@@ -524,23 +584,23 @@ def find_target_record(records: List[Dict[str, str]], target: Path) -> Optional[
 
 def observe_creation_state(repo: Path, target: Path, branch: str, binding: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
     expected_ref = "refs/heads/{}".format(branch)
-    branch_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(expected_ref))
-    bound = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(binding))
+    branch_head = direct_ref_oid(repo, expected_ref, missing_ok=True)
+    bound = direct_ref_oid(repo, binding, missing_ok=True)
     records, registration_proof = read_worktree_records(repo)
     record = find_target_record(records, target)
     details = {
         "branch": branch,
-        "observed_branch_sha": branch_head.stdout.strip().lower() if branch_head.returncode == 0 else None,
+        "observed_branch_sha": branch_head,
         "binding_ref": binding,
-        "observed_binding_sha": bound.stdout.strip().lower() if bound.returncode == 0 else None,
+        "observed_binding_sha": bound,
         "worktree_registered": record is not None,
         "registered_branch": record.get("branch") if record else None,
         "target_exists": target.exists(),
         "worktree": str(target),
     }
     proofs = [
-        evidence("命令输出", "git rev-parse <issue-ref>^{commit}", command_reference(branch_head), "失败后回读 Issue Branch"),
-        evidence("命令输出", "git rev-parse <binding-ref>^{commit}", command_reference(bound), "失败后回读 Binding Ref"),
+        evidence("命令输出", "git for-each-ref + symbolic-ref <issue-ref>", "direct_oid={}".format(branch_head or "ABSENT"), "失败后直接回读 Issue Branch"),
+        evidence("命令输出", "git for-each-ref + symbolic-ref <binding-ref>", "direct_oid={}".format(bound or "ABSENT"), "失败后直接回读 Binding Ref"),
         registration_proof,
         evidence("文件", str(target), "exists={}".format(details["target_exists"]), "失败后回读目标路径"),
     ]
@@ -578,7 +638,6 @@ def inspect_target(
     top = run_git(target, "rev-parse", "--show-toplevel")
     common = run_git(target, "rev-parse", "--git-common-dir")
     current_branch = run_git(target, "symbolic-ref", "--quiet", "--short", "HEAD")
-    head = run_git(target, "rev-parse", "HEAD")
     records, registration_proof = read_worktree_records(repo)
     association_proofs = [
         evidence(
@@ -625,14 +684,7 @@ def inspect_target(
             "恢复 Branch {} 或在正确参数下重新创建".format(branch),
             association_proofs,
         )
-    if head.returncode or not SHA_RE.fullmatch(head.stdout.strip()):
-        raise ContractError(
-            "BLOCKED",
-            str(target),
-            "无法读取 Worktree HEAD",
-            "修复 Git 引用后重试",
-            association_proofs,
-        )
+    head = direct_ref_oid(target, "refs/heads/{}".format(branch))
     record = find_target_record(records, target)
     if record is None or record.get("branch") != "refs/heads/{}".format(branch):
         raise ContractError(
@@ -644,7 +696,7 @@ def inspect_target(
         )
     binding_proofs, binding_mode = validate_binding(
         repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id,
-        head.stdout.strip().lower(), allow_legacy_cleanup=allow_legacy_cleanup
+        head, allow_legacy_cleanup=allow_legacy_cleanup
     )
     status = run_git(target, "status", "--porcelain", "--untracked-files=all")
     if status.returncode:
@@ -653,9 +705,9 @@ def inspect_target(
     proofs = association_proofs + binding_proofs + [
         evidence(
             "命令输出",
-            "git -C {} rev-parse HEAD".format(target),
-            command_reference(head),
-            "Worktree HEAD 已读取并验证",
+            "git for-each-ref + symbolic-ref refs/heads/<deterministic>",
+            "direct_oid={}".format(head),
+            "Worktree direct Branch HEAD 已读取并验证",
         ),
         evidence(
             "命令输出",
@@ -668,7 +720,7 @@ def inspect_target(
         "repo": str(repo),
         "worktree": str(target),
         "branch": branch,
-        "head": head.stdout.strip(),
+        "head": head,
         "base_branch": base_branch,
         "base_sha": base_sha,
         "target_kind": target_kind,
@@ -727,17 +779,12 @@ def create(
         if record.get("branch") == expected_ref:
             raise ContractError("BLOCKED", branch, "目标 Branch 已被其他 Worktree 使用：{}".format(record.get("worktree", "unknown")), "检查并安全清理冲突 Worktree 后重试", proofs)
 
-    branch_check = run_git(repo, "show-ref", "--verify", "--quiet", expected_ref)
-    branch_exists = branch_check.returncode == 0
-    if branch_check.returncode not in (0, 1):
-        raise ContractError("FAIL", branch, "无法检查目标 Branch", "修复 Git Repo 后重试", proofs)
+    branch_head = direct_ref_oid(repo, expected_ref, missing_ok=True)
+    branch_exists = branch_head is not None
     if branch_exists:
-        branch_head = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(expected_ref))
-        if branch_head.returncode or not SHA_RE.fullmatch(branch_head.stdout.strip()):
-            raise ContractError("BLOCKED", branch, "无法验证现有 Issue Branch HEAD", "修复 Branch 后重试", proofs)
-        head = branch_head.stdout.strip().lower()
+        head = branch_head
         identity_ref = binding_ref(repo, work_item, issue, branch, base_branch, target_kind, target_id)
-        if run_git(repo, "show-ref", "--verify", "--quiet", identity_ref).returncode:
+        if direct_ref_oid(repo, identity_ref, missing_ok=True) is None:
             raise ContractError(
                 "BLOCKED",
                 branch,
@@ -804,7 +851,7 @@ def migrate_retired_binding(
     repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
 ) -> Dict[str, object]:
     proofs = validate_repo(repo)
-    proofs.extend(reject_foreign_identity_refs(repo, work_item, issue, branch, base_branch, target_kind, target_id))
+    proofs.extend(reject_foreign_identity_refs(repo, work_item, issue, branch, base_branch, target_kind, target_id, allow_retired=True))
     proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
     state, state_proofs = observe_retirement_state(repo, target, work_item, issue, branch, base_branch, target_kind, target_id)
     state["branch"] = branch
@@ -817,7 +864,7 @@ def migrate_retired_binding(
     legacy_markers = {str(state["legacy_retired_head_ref"]), str(state["legacy_retired_base_ref"])}
     complete = markers == expected_markers and state["retired_head_sha"] is not None and state["retired_base_sha"] == base_sha and state["branch_sha"] == state["retired_head_sha"] and state["identity_sha"] is None and state["legacy_sha"] is None
     archived_sha = state["legacy_retired_head_sha"]
-    adopted_mixed = markers == legacy_markers and archived_sha is not None and state["legacy_retired_base_sha"] == archived_sha and state["branch_sha"] == base_sha and state["identity_sha"] == base_sha and state["legacy_sha"] is None
+    adopted_mixed = markers == legacy_markers and archived_sha is not None and state["legacy_retired_base_sha"] == base_sha and state["branch_sha"] is not None and state["identity_sha"] == base_sha and state["legacy_sha"] is None
     if not complete and not adopted_mixed:
         raise ContractError("BLOCKED", branch, "retired/identity/legacy 状态不是唯一完整的可迁移状态", "恢复精确 retired refs、Branch 与 clean registered Worktree；禁止猜测归属", proofs, details=state)
     current_head = str(state["branch_sha"])
@@ -828,11 +875,11 @@ def migrate_retired_binding(
         proofs.append(evidence("命令输出", "git merge-base --is-ancestor <legacy-retired-sha> <current-head>", command_reference(ancestor), "验证 identityless retired pair 的旧 SHA 属于当前 Branch 历史"))
         if ancestor.returncode:
             raise ContractError("BLOCKED", branch, "identityless retired SHA 不是当前精确 HEAD 的祖先", "人工 reconciliation；禁止迁移 mixed state", proofs, details=state)
-        transaction = "start\nverify refs/heads/{branch} {head}\nverify {identity} {head}\nverify {legacy} {zero}\nverify {identity_retired_head} {zero}\nverify {identity_retired_base} {zero}\ndelete {retired_head_ref} {archived}\ndelete {retired_base_ref} {archived}\nprepare\ncommit\n".format(branch=branch, head=current_head, identity=state["identity_ref"], legacy=state["legacy_ref"], identity_retired_head=state["retired_head_ref"], identity_retired_base=state["retired_base_ref"], zero="0" * len(current_head), retired_head_ref=state["legacy_retired_head_ref"], archived=archived_head, retired_base_ref=state["legacy_retired_base_ref"])
+        transaction = "start\noption no-deref\nverify refs/heads/{branch} {head}\nverify {identity} {base}\nverify {legacy} {zero}\nverify {identity_retired_head} {zero}\nverify {identity_retired_base} {zero}\ndelete {retired_head_ref} {archived}\ndelete {retired_base_ref} {base}\nprepare\ncommit\n".format(branch=branch, head=current_head, identity=state["identity_ref"], base=base_sha, legacy=state["legacy_ref"], identity_retired_head=state["retired_head_ref"], identity_retired_base=state["retired_base_ref"], zero="0" * len(current_head), retired_head_ref=state["legacy_retired_head_ref"], archived=archived_head, retired_base_ref=state["legacy_retired_base_ref"])
         removed_head_ref, removed_base_ref = str(state["legacy_retired_head_ref"]), str(state["legacy_retired_base_ref"])
     else:
         archived_head = str(state["retired_head_sha"])
-        transaction = "start\nverify refs/heads/{branch} {head}\ncreate {identity} {base}\ndelete {retired_head_ref} {head}\ndelete {retired_base_ref} {base}\nprepare\ncommit\n".format(branch=branch, head=archived_head, retired_head_ref=state["retired_head_ref"], retired_base_ref=state["retired_base_ref"], base=base_sha, identity=state["identity_ref"])
+        transaction = "start\noption no-deref\nverify refs/heads/{branch} {head}\ncreate {identity} {base}\ndelete {retired_head_ref} {head}\ndelete {retired_base_ref} {base}\nprepare\ncommit\n".format(branch=branch, head=archived_head, retired_head_ref=state["retired_head_ref"], retired_base_ref=state["retired_base_ref"], base=base_sha, identity=state["identity_ref"])
         removed_head_ref, removed_base_ref = str(state["retired_head_ref"]), str(state["retired_base_ref"])
     proc = run_git(repo, "update-ref", "--stdin", input_text=transaction, reconcile_timeout=True)
     proofs.append(evidence("命令输出", "git update-ref --stdin <atomic migrate-retired-binding>", command_reference(proc), "原子替换完整身份 retired markers 为 identity binding"))
@@ -900,9 +947,8 @@ def cleanup(
     proofs.append(post_registration_proof)
     target_exists = target.exists()
     registered = find_target_record(post_records, target) is not None
-    branch_head = run_git(repo, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(branch))
-    observed_head = branch_head.stdout.strip().lower() if branch_head.returncode == 0 else None
-    proofs.append(evidence("命令输出", "git rev-parse --verify refs/heads/<issue>^{commit}", command_reference(branch_head), "cleanup 后验证 Branch HEAD 精确等于归档 HEAD"))
+    observed_head = direct_ref_oid(repo, "refs/heads/{}".format(branch), missing_ok=True)
+    proofs.append(evidence("命令输出", "git for-each-ref + symbolic-ref refs/heads/<issue>", "direct_oid={}".format(observed_head or "ABSENT"), "cleanup 后直接验证 Branch HEAD 精确等于归档 HEAD"))
     if not target_exists:
         changed.append("deleted:{}".format(target))
     if not registered:

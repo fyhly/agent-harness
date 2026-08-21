@@ -278,6 +278,41 @@ exec "$REAL_GIT" "$@"
         env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "REMOTE_MARKER": str(marker)})
         return env, marker
 
+    def branch_drift_env(self, trigger: str, new_sha: str) -> dict:
+        wrapper_dir = self.base / "git-wrapper-drift-{}".format(trigger)
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(
+            """#!/bin/sh
+case " $* " in
+  *" cat-file blob "*)
+    if [ "$DRIFT_TRIGGER" = "before-remote-access" ] && [ ! -e "$DRIFT_MARKER" ]; then
+      "$REAL_GIT" "$@"
+      status=$?
+      : > "$DRIFT_MARKER"
+      "$REAL_GIT" -c core.hooksPath=/dev/null -C "$DRIFT_REPO" update-ref --no-deref "refs/heads/$DRIFT_BRANCH" "$DRIFT_SHA"
+      exit "$status"
+    fi ;;
+  *" config --get branch.$DRIFT_BRANCH.remote "*)
+    if [ "$DRIFT_TRIGGER" = "before-push" ] && [ ! -e "$DRIFT_MARKER" ]; then
+      : > "$DRIFT_MARKER"
+      "$REAL_GIT" -c core.hooksPath=/dev/null -C "$DRIFT_REPO" update-ref --no-deref "refs/heads/$DRIFT_BRANCH" "$DRIFT_SHA"
+    fi ;;
+  *" branch --set-upstream-to="*)
+    if [ "$DRIFT_TRIGGER" = "before-pass" ] && [ ! -e "$DRIFT_MARKER" ]; then
+      : > "$DRIFT_MARKER"
+      "$REAL_GIT" -c core.hooksPath=/dev/null -C "$DRIFT_REPO" update-ref --no-deref "refs/heads/$DRIFT_BRANCH" "$DRIFT_SHA"
+    fi ;;
+esac
+exec "$REAL_GIT" "$@"
+""",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        env = os.environ.copy()
+        env.update({"PATH": "{}{}{}".format(wrapper_dir, os.pathsep, env.get("PATH", "")), "REAL_GIT": shutil.which("git") or "git", "DRIFT_TRIGGER": trigger, "DRIFT_MARKER": str(wrapper_dir / "done"), "DRIFT_REPO": str(self.target), "DRIFT_BRANCH": BRANCH, "DRIFT_SHA": new_sha})
+        return env
+
     def invoke(
         self,
         action: str,
@@ -423,6 +458,84 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(repeated["status"], "PASS")
         self.assertEqual(repeated["changed_targets"], [])
 
+    def test_namespace_hooks_symbolic_authority_and_retired_markers_cannot_bypass(self) -> None:
+        env = os.environ.copy()
+        env["GIT_NAMESPACE"] = "hidden"
+        self.assertEqual(self.invoke("inspect", env=env)["status"], "PASS")
+
+        hooks = self.base / "hooks"
+        hooks.mkdir()
+        hook_marker = self.base / "reference-transaction-ran"
+        hook = hooks / "reference-transaction"
+        hook.write_text("#!/bin/sh\nprintf ran > '{}'\n".format(hook_marker), encoding="utf-8")
+        hook.chmod(0o755)
+        self.git(self.target, "config", "core.hooksPath", str(hooks))
+        committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
+        self.assertFalse(hook_marker.exists())
+
+        reference = self.authority_ref(sha)
+        self.git(self.target, "symbolic-ref", reference, "refs/heads/{}".format(BRANCH))
+        hook_marker.unlink(missing_ok=True)
+        branch_before = self.git(self.target, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip()
+        blocked = self.invoke("authorize-review")
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(self.git(self.target, "symbolic-ref", reference).stdout.strip(), "refs/heads/{}".format(BRANCH))
+        self.assertEqual(self.git(self.target, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(), branch_before)
+        self.git(self.target, "symbolic-ref", "--delete", reference)
+
+        suffix = "{}/service/tiny-service/main".format(BRANCH)
+        retired_refs = (
+            "refs/dsh/retired-topic-bindings/heads/REQ-001/ISSUE-001-deliver-story/{}".format(suffix),
+            "refs/dsh/retired-topic-bindings/heads/REQ-999/ISSUE-999-foreign/{}".format(suffix),
+            "refs/dsh/retired-topic-bindings/heads/{}".format(suffix),
+        )
+        (self.target / "blocked-by-retirement.txt").write_text("blocked\n", encoding="utf-8")
+        self.git(self.target, "add", "blocked-by-retirement.txt")
+        for retired in retired_refs:
+            self.git(self.repo, "update-ref", retired, sha)
+            hook_marker.unlink(missing_ok=True)
+            self.assertEqual(self.invoke("commit", message="test: must not commit retired binding")["status"], "BLOCKED")
+            self.assertEqual(self.invoke("authorize-review")["status"], "BLOCKED")
+            self.assertEqual(self.invoke("push", review_authorized=False)["status"], "BLOCKED")
+            self.assertFalse(hook_marker.exists())
+            self.git(self.repo, "update-ref", "--no-deref", "-d", retired)
+
+    def test_push_fails_on_branch_drift_before_remote_access(self) -> None:
+        committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
+        self.assertEqual(self.invoke("authorize-review")["status"], "PASS")
+        tree = self.git(self.target, "rev-parse", "{}^{{tree}}".format(sha)).stdout.strip()
+        drift = self.git(self.target, "commit-tree", tree, "-p", sha, "-m", "drift before remote access").stdout.strip()
+        failed = self.invoke("push", review_authorized=False, env=self.branch_drift_env("before-remote-access", drift))
+        self.assertEqual(failed["status"], "FAIL", failed)
+        self.assertEqual(failed["details"]["branch_drift_stage"], "before-remote-access")
+        absent = subprocess.run(["git", "-C", str(self.remote), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(BRANCH)], check=False)
+        self.assertNotEqual(absent.returncode, 0)
+
+    def test_push_fails_on_branch_drift_immediately_before_push(self) -> None:
+        committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
+        self.assertEqual(self.invoke("authorize-review")["status"], "PASS")
+        tree = self.git(self.target, "rev-parse", "{}^{{tree}}".format(sha)).stdout.strip()
+        drift = self.git(self.target, "commit-tree", tree, "-p", sha, "-m", "drift before push").stdout.strip()
+        failed = self.invoke("push", review_authorized=False, env=self.branch_drift_env("before-push", drift))
+        self.assertEqual(failed["status"], "FAIL", failed)
+        self.assertEqual(failed["details"]["branch_drift_stage"], "before-push")
+        absent = subprocess.run(["git", "-C", str(self.remote), "show-ref", "--verify", "--quiet", "refs/heads/{}".format(BRANCH)], check=False)
+        self.assertNotEqual(absent.returncode, 0)
+
+    def test_push_fails_on_branch_drift_before_pass_after_exact_sha_push(self) -> None:
+        committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
+        self.assertEqual(self.invoke("authorize-review")["status"], "PASS")
+        tree = self.git(self.target, "rev-parse", "{}^{{tree}}".format(sha)).stdout.strip()
+        drift = self.git(self.target, "commit-tree", tree, "-p", sha, "-m", "drift before pass").stdout.strip()
+        failed = self.invoke("push", review_authorized=False, env=self.branch_drift_env("before-pass", drift))
+        self.assertEqual(failed["status"], "FAIL", failed)
+        self.assertEqual(failed["details"]["branch_drift_stage"], "before-pass")
+        self.assertEqual(self.git(self.remote, "rev-parse", "refs/heads/{}".format(BRANCH)).stdout.strip(), sha)
+
     def test_push_requires_exact_derived_authority_ref_before_any_remote_access(self) -> None:
         first = self.commit_delivery_change()
         first_sha = first["details"]["commit_sha"]
@@ -487,7 +600,7 @@ exec "$REAL_GIT" "$@"
 
         def report_timeout_after_update(cwd, *args, **kwargs):
             proc = original(cwd, *args, **kwargs)
-            if len(args) > 1 and args[0] == "update-ref" and args[1] == timeout_ref:
+            if args and args[0] == "update-ref" and timeout_ref in args:
                 proc.returncode = 124
                 proc.timed_out = True
             return proc
@@ -511,8 +624,8 @@ exec "$REAL_GIT" "$@"
         competing_blob = self.write_blob(delivery.serialize_authorization(competing_payload))
 
         def install_competing_ref(cwd, *args, **kwargs):
-            if len(args) > 1 and args[0] == "update-ref" and args[1] == reference:
-                original(cwd, "update-ref", reference, competing_blob, "0" * len(competing_blob))
+            if args and args[0] == "update-ref" and reference in args:
+                original(cwd, "update-ref", "--no-deref", reference, competing_blob, "0" * len(competing_blob))
             return original(cwd, *args, **kwargs)
 
         delivery.run_git = install_competing_ref

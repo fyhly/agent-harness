@@ -31,15 +31,46 @@ def proof(source: str, reference: str, summary: str) -> Dict[str, str]:
 
 def git_env() -> Dict[str, str]:
     env = os.environ.copy()
+    unsafe = {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE", "GIT_NAMESPACE", "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_OPTIONAL_LOCKS", "GIT_ATTR_NOSYSTEM", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+        "GIT_LITERAL_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    }
     for name in list(env):
-        if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE"} or name.startswith("GIT_CONFIG"):
+        if name in unsafe or name.startswith("GIT_CONFIG"):
             env.pop(name, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return env
 
 def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "--no-replace-objects", "-C", str(cwd), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, env=git_env())
+    return subprocess.run(["git", "--no-replace-objects", "-c", "core.hooksPath={}".format(os.devnull), "-C", str(cwd), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, env=git_env())
+
+def direct_ref_oid(repo: Path, reference: str, missing_ok: bool = False) -> Optional[str]:
+    symbolic = run_git(repo, "symbolic-ref", "--quiet", reference)
+    if symbolic.returncode == 0:
+        raise GuardError("BLOCKED", reference, "协议 Ref 必须是 direct ref，不能是 symbolic ref", "修复协议 Ref 后重试")
+    if symbolic.returncode != 1:
+        raise GuardError("BLOCKED", reference, "无法验证协议 Ref 类型", "修复 Git ref database 后重试")
+    listed = run_git(repo, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "--count=2", reference)
+    rows = [os.fsdecode(row).split("\0") for row in listed.stdout.splitlines() if row]
+    exact = [row for row in rows if len(row) == 3 and row[0] == reference]
+    if listed.returncode or any(len(row) != 3 for row in rows):
+        raise GuardError("BLOCKED", reference, "无法直接读取协议 Ref", "修复 Git ref database 后重试")
+    if not exact:
+        if missing_ok:
+            return None
+        raise GuardError("BLOCKED", reference, "协议 Ref 不存在", "恢复精确 direct ref 后重试")
+    oid = exact[0][1].lower()
+    if len(exact) != 1 or exact[0][2] or not SHA_RE.fullmatch(oid):
+        raise GuardError("BLOCKED", reference, "协议 Ref 不是唯一有效 direct ref", "修复 Git ref database 后重试")
+    typed = run_git(repo, "cat-file", "-t", oid)
+    if typed.returncode or typed.stdout.strip() != b"commit":
+        raise GuardError("BLOCKED", reference, "协议 Ref 未直接指向 commit", "修复协议 Ref 后重试")
+    return oid
+
 
 def binding_ref(repo: Path, work_item: str, issue: str, issue_branch: str, base_branch: str, target_kind: str, target_id: str) -> str:
     ref = "refs/dsh/issue-bases/{}/{}/{}/{}/{}/{}".format(work_item, issue, issue_branch, target_kind, target_id, base_branch)
@@ -99,38 +130,57 @@ def verify_context(repository_root: Path, worktree_root: Path, work_item: str, i
     if replacements.returncode or replacements.stdout.strip() or (grafts.is_file() and grafts.stat().st_size):
         raise GuardError("BLOCKED", "git.replacement_state", "Repo 含 refs/replace、非空 info/grafts 或状态不可验证", "删除 replacement/graft 状态并以原生对象图重试", proofs)
     suffix = "/{}/{}/{}/{}".format(issue_branch, target_kind, target_id, base_branch)
-    foreign = []
+    foreign, retired, symbolic = [], [], []
     for namespace in ("refs/dsh/issue-bases", "refs/dsh/retired-topic-bindings/heads", "refs/dsh/retired-topic-bindings/bases"):
-        listed = run_git(repository_root, "for-each-ref", "--format=%(refname)", namespace)
-        proofs.append(proof("git for-each-ref {}".format(namespace), "exit={}".format(listed.returncode), "枚举同 Branch/Target/Base 的完整身份 refs"))
+        listed = run_git(repository_root, "for-each-ref", "--format=%(refname)%00%(symref)", namespace)
+        proofs.append(proof("git for-each-ref {}".format(namespace), "exit={}".format(listed.returncode), "枚举同 Branch/Target/Base 的 direct 协议 refs"))
         if listed.returncode:
             raise GuardError("BLOCKED", "identity_refs", "无法枚举完整身份 refs", "修复 Git ref database 后重试", proofs)
         prefix = namespace + "/"
         for raw in listed.stdout.splitlines():
-            reference = os.fsdecode(raw)
-            if reference.endswith(suffix):
-                owner = reference[len(prefix):-len(suffix)].strip("/").split("/")
-                if len(owner) == 2 and owner != [work_item, issue]:
+            fields = os.fsdecode(raw).split("\0")
+            if len(fields) != 2:
+                raise GuardError("BLOCKED", "identity_refs", "无法解析协议 refs", "修复 Git ref database 后重试", proofs)
+            reference, symref = fields
+            if not reference.endswith(suffix):
+                continue
+            if symref:
+                symbolic.append(reference)
+            owner_path = reference[len(prefix):-len(suffix)].strip("/")
+            owner = owner_path.split("/") if owner_path else []
+            if namespace.startswith("refs/dsh/retired-topic-bindings"):
+                if owner and (len(owner) != 2 or owner != [work_item, issue]):
                     foreign.append(reference)
+                else:
+                    retired.append(reference)
+                continue
+            if not owner:  # Exact topic-only binding is rejected by the required identity binding below.
+                continue
+            if len(owner) != 2 or owner != [work_item, issue]:
+                foreign.append(reference)
+    if symbolic:
+        raise GuardError("BLOCKED", "identity_refs", "协议 marker/binding 不能是 symbolic ref：{}".format(sorted(symbolic)), "修复为精确 direct refs", proofs)
+    if retired:
+        raise GuardError("BLOCKED", "retired_markers", "同一 Branch/Target/Base 存在 retired marker：{}".format(sorted(retired)), "仅 issue-worktree migrate-retired-binding 可消费 retired marker", proofs)
     if foreign:
-        raise GuardError("BLOCKED", "identity_refs", "同一 Branch/Target/Base 已属于其他 Work Item/Issue：{}".format(sorted(foreign)), "使用原 owner 或新的 Issue topic；禁止第二身份", proofs)
+        raise GuardError("BLOCKED", "identity_refs", "同一 Branch/Target/Base 已属于其他或无身份 owner：{}".format(sorted(foreign)), "使用原 owner 或新的 Issue topic；禁止第二身份", proofs)
 
     base_commit = run_git(repository_root, "rev-parse", "--verify", "{}^{{commit}}".format(base_sha))
-    base_ref = run_git(repository_root, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(base_branch))
+    base_ref = direct_ref_oid(repository_root, "refs/heads/{}".format(base_branch))
     ref = binding_ref(repository_root, work_item, issue, issue_branch, base_branch, target_kind, target_id)
-    bound = run_git(repository_root, "rev-parse", "--verify", "{}^{{commit}}".format(ref))
-    issue_head = run_git(repository_root, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(issue_branch))
+    bound = direct_ref_oid(repository_root, ref)
+    issue_head = direct_ref_oid(repository_root, "refs/heads/{}".format(issue_branch))
     ancestor = run_git(repository_root, "merge-base", "--is-ancestor", base_sha, "refs/heads/{}".format(issue_branch))
     tree_type = run_git(repository_root, "cat-file", "-t", tree)
     tree_exact = run_git(repository_root, "rev-parse", "--verify", "{}^{{tree}}".format(tree))
-    proofs.extend([proof("git rev-parse <base-sha>^{commit}", "exit={}".format(base_commit.returncode), "验证完整 Base Commit"), proof("git rev-parse refs/heads/<base>^{commit}", "exit={}".format(base_ref.returncode), "验证 Base Branch 存在"), proof("git rev-parse <binding-ref>^{commit}", "exit={}".format(bound.returncode), "验证 Base/Target 绑定 Ref"), proof("git merge-base --is-ancestor <base> <issue>", "exit={}".format(ancestor.returncode), "验证绑定 Base 是 Issue HEAD 祖先"), proof("git cat-file -t <tree>", "exit={}; type={}".format(tree_type.returncode, os.fsdecode(tree_type.stdout.strip())), "验证冻结对象是 Tree")])
+    proofs.extend([proof("git rev-parse <base-sha>^{commit}", "exit={}".format(base_commit.returncode), "验证完整 Base Commit"), proof("git for-each-ref + symbolic-ref refs/heads/<base>", "direct_oid={}".format(base_ref), "验证 direct Base Branch"), proof("git for-each-ref + symbolic-ref <binding-ref>", "direct_oid={}".format(bound), "验证 direct Base/Target 绑定 Ref"), proof("git merge-base --is-ancestor <base> <issue>", "exit={}".format(ancestor.returncode), "验证绑定 Base 是 Issue HEAD 祖先"), proof("git cat-file -t <tree>", "exit={}; type={}".format(tree_type.returncode, os.fsdecode(tree_type.stdout.strip())), "验证冻结对象是 Tree")])
     if base_commit.returncode or os.fsdecode(base_commit.stdout.strip()).lower() != base_sha:
         raise GuardError("BLOCKED", "base_sha", "Base SHA 不是完整现存 Commit", "提供完整绑定 Base SHA", proofs)
-    if base_ref.returncode:
+    if base_ref is None:
         raise GuardError("BLOCKED", "base_branch", "Base Branch 不存在", "同步已确认 Base Branch", proofs)
-    if bound.returncode or os.fsdecode(bound.stdout.strip()).lower() != base_sha:
+    if bound != base_sha:
         raise GuardError("BLOCKED", "binding", "Base/Target 绑定缺失或不匹配", "通过 Issue Worktree 从精确 Base 创建", proofs)
-    if issue_head.returncode or ancestor.returncode:
+    if issue_head is None or ancestor.returncode:
         raise GuardError("BLOCKED", "base_ancestry", "Issue Branch 不存在或不继承绑定 Base SHA", "从绑定 Base SHA 重建 Issue Branch", proofs)
     if tree_type.returncode or tree_type.stdout.strip() != b"tree" or tree_exact.returncode or os.fsdecode(tree_exact.stdout.strip()).lower() != tree:
         raise GuardError("BLOCKED", "tree", "冻结 Tree 对象无效或不精确", "重新 write-tree 并传入完整 Tree SHA", proofs)

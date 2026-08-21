@@ -204,10 +204,51 @@ exit "$status"
             "refs/dsh/retired-topic-bindings/{}/{}/service/tiny-service/main".format(kind, branch)
             for kind in ("heads", "bases")
         )
-        self.git(self.repo, "update-ref", identity, current_sha, old_sha)
         self.git(self.repo, "update-ref", retired_head, old_sha)
         self.git(self.repo, "update-ref", retired_base, old_sha)
         return {"old": old_sha, "current": current_sha, "target": target, "branch": branch, "identity": identity, "retired_head": retired_head, "retired_base": retired_base}
+
+    def test_namespace_hooks_and_all_retired_owners_are_blocked_except_migration(self) -> None:
+        hooks = self.base / "hooks"
+        hooks.mkdir()
+        reference_marker = self.base / "reference-hook-ran"
+        checkout_marker = self.base / "checkout-hook-ran"
+        for name, marker in (("reference-transaction", reference_marker), ("post-checkout", checkout_marker)):
+            hook = hooks / name
+            hook.write_text("#!/bin/sh\nprintf ran > '{}'\n".format(marker), encoding="utf-8")
+            hook.chmod(0o755)
+        self.git(self.repo, "config", "core.hooksPath", str(hooks))
+        env = os.environ.copy()
+        env["GIT_NAMESPACE"] = "hidden"
+        created = self.invoke("create", issue="ISSUE-090-hook-safe", env=env)
+        self.assertEqual(created["status"], "PASS", created)
+        self.assertFalse(reference_marker.exists())
+        self.assertFalse(checkout_marker.exists())
+
+        work_item = "REQ-091"
+        issue = "ISSUE-091-retired-owner"
+        branch = "feature/retired-owner"
+        suffix = "{}/service/tiny-service/main".format(branch)
+        head = self.git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+        markers = (
+            "refs/dsh/retired-topic-bindings/heads/{}/{}/{}".format(work_item, issue, suffix),
+            "refs/dsh/retired-topic-bindings/heads/REQ-999/ISSUE-999-foreign/{}".format(suffix),
+            "refs/dsh/retired-topic-bindings/heads/{}".format(suffix),
+        )
+        for marker in markers:
+            self.git(self.repo, "update-ref", marker, head)
+            for action in ("create", "inspect", "cleanup"):
+                blocked = self.invoke(action, work_item=work_item, issue=issue)
+                self.assertEqual(blocked["status"], "BLOCKED", (marker, action, blocked))
+            self.git(self.repo, "update-ref", "--no-deref", "-d", marker)
+
+        symbolic = "refs/dsh/retired-topic-bindings/heads/{}".format(suffix)
+        self.git(self.repo, "symbolic-ref", symbolic, "refs/heads/main")
+        main_before = self.git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+        blocked = self.invoke("create", work_item=work_item, issue=issue)
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(self.git(self.repo, "symbolic-ref", symbolic).stdout.strip(), "refs/heads/main")
+        self.assertEqual(self.git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
 
     def test_parallel_lifecycle_dirty_guard_and_code_test_evidence(self) -> None:
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -227,7 +268,7 @@ exit "$status"
         self.assertIn('"clean": true', inspected["summary"])
         self.assertRegex(inspected["summary"], r'"head": "[0-9a-f]{40,64}"')
         self.assertRegex(inspected["details"]["head"], r"^[0-9a-f]{40,64}$")
-        self.assertTrue(any("rev-parse HEAD" in item["source"] for item in inspected["evidence"]))
+        self.assertTrue(any("for-each-ref + symbolic-ref refs/heads" in item["source"] for item in inspected["evidence"]))
         for command in ("--show-toplevel", "--git-common-dir", "symbolic-ref", "worktree list"):
             self.assertTrue(any(command in item["source"] for item in inspected["evidence"]))
 
@@ -418,11 +459,11 @@ exit "$status"
         unrelated_ref = "refs/dsh/retired-topic-bindings/heads/feature/unrelated/service/tiny-service/main"
         self.git(self.repo, "update-ref", unrelated_ref, state["old"])
 
-        migrated = self.invoke("migrate-retired-binding", work_item=work_item, issue=issue, base_sha=state["current"])
+        migrated = self.invoke("migrate-retired-binding", work_item=work_item, issue=issue, base_sha=state["old"])
         self.assertEqual(migrated["status"], "PASS", migrated)
         self.assertNotEqual(state["old"], state["current"])
         self.assertEqual(self.git(self.repo, "rev-parse", "refs/heads/{}".format(state["branch"])).stdout.strip(), state["current"])
-        self.assertEqual(self.git(self.repo, "rev-parse", state["identity"]).stdout.strip(), state["current"])
+        self.assertEqual(self.git(self.repo, "rev-parse", state["identity"]).stdout.strip(), state["old"])
         self.assertEqual(self.git(self.repo, "rev-parse", unrelated_ref).stdout.strip(), state["old"])
         for ref in (state["retired_head"], state["retired_base"]):
             self.assertNotEqual(subprocess.run(["git", "-C", str(self.repo), "show-ref", "--verify", "--quiet", ref], check=False).returncode, 0)
@@ -432,7 +473,7 @@ exit "$status"
             work_item = "REQ-{:03d}".format(number)
             issue = "ISSUE-{:03d}-mixed-{}".format(number, case)
             state = self.prepare_ancestral_retired_mixed(work_item, issue)
-            invoke_fields = {"work_item": work_item, "issue": issue, "base_sha": state["current"]}
+            invoke_fields = {"work_item": work_item, "issue": issue, "base_sha": state["old"]}
             expected_retired = state["old"]
             if case == "wrong-work-item":
                 invoke_fields.update(work_item="REQ-999", issue="ISSUE-999-mixed-{}".format(case))
@@ -440,10 +481,10 @@ exit "$status"
                 (state["target"] / "dirty.txt").write_text("dirty\n", encoding="utf-8")
             elif case == "branch-mismatch":
                 tree = self.git(self.repo, "rev-parse", "{}^{{tree}}".format(state["current"])).stdout.strip()
-                advanced = self.git(self.repo, "commit-tree", tree, "-p", state["current"], "-m", "branch divergence").stdout.strip()
+                advanced = self.git(self.repo, "commit-tree", tree, "-m", "branch divergence").stdout.strip()
                 self.git(self.repo, "update-ref", "refs/heads/{}".format(state["branch"]), advanced, state["current"])
             elif case == "identity-mismatch":
-                self.git(self.repo, "update-ref", state["identity"], state["old"], state["current"])
+                self.git(self.repo, "update-ref", state["identity"], state["current"], state["old"])
             elif case == "retired-mismatch":
                 self.git(self.repo, "update-ref", state["retired_base"], state["current"], state["old"])
             else:
@@ -461,12 +502,12 @@ exit "$status"
             work_item = "REQ-{:03d}".format(number)
             issue = "ISSUE-{:03d}-mixed-reconcile-{}".format(number, number)
             state = self.prepare_ancestral_retired_mixed(work_item, issue)
-            failed = self.invoke("migrate-retired-binding", work_item=work_item, issue=issue, base_sha=state["current"], env=env)
+            failed = self.invoke("migrate-retired-binding", work_item=work_item, issue=issue, base_sha=state["old"], env=env)
             self.assertEqual(failed["status"], "FAIL", failed)
             self.assertEqual(failed["details"]["branch_sha"], state["current"])
-            self.assertEqual(failed["details"]["identity_sha"], state["current"])
+            self.assertEqual(failed["details"]["identity_sha"], state["old"])
             self.assertFalse(failed["details"]["retired_marker_refs"])
-            self.assertEqual(self.invoke("migrate-retired-binding", work_item=work_item, issue=issue, base_sha=state["current"])["status"], "PASS")
+            self.assertEqual(self.invoke("migrate-retired-binding", work_item=work_item, issue=issue, base_sha=state["old"])["status"], "PASS")
 
     def test_migration_requires_clean_registered_exact_worktree(self) -> None:
         work_item = "REQ-023"

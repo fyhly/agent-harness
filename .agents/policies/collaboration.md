@@ -75,11 +75,14 @@ Handoff 本身都不能替代这些证据。
 
 ## 版本绑定与失效
 
-- Task Packet 和 Handoff 以 `attempt` 标识分派版本；Commit、Review、CI 和 Test Evidence 必须绑定精确 SHA。
+- Task Packet 和 Handoff 的 `attempt` 只标识可被 reassign、取消或取代的任务分派尝试；迟到或旧 attempt
+  是 superseded/historical assignment Evidence，不得覆盖当前负责人或调度状态。
+- Independent Review 对精确 SHA 形成的 immutable `APPROVED` authorization 是版本绑定的审计记录，不是
+  “当前分派 attempt”状态；同一 SHA 后续产生的其他 audit/review attempt 不撤销、覆盖或按 latest 选择既有批准。
 - 上游依赖版本、Base SHA、目标 SHA、允许范围或已确认方案变化时，受影响的下游 Task Packet 与 Evidence
   立即失效，必须重新分派或重新执行适用 Gate。
-- 新 Commit 使旧 Review、CI 和 Test Evidence 失效。迟到、取消或旧 `attempt` 的结果只能保留为历史
-  Evidence，不得覆盖当前负责人、当前 SHA 或正式状态。
+- 只有新 Commit/SHA 使旧 Review authorization 失效；CI 和 Test Evidence 仍按各自精确 SHA/Artifact 绑定。
+  不得用 `latest` 选择 Review authorization，也不得把同 SHA 的后续非批准审计尝试解释为撤销既有 immutable APPROVED 记录。
 
 ## 消息与长期事实
 

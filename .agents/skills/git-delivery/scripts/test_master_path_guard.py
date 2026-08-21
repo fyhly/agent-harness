@@ -2,6 +2,7 @@
 """对抗验收冻结 Tree master path guard。"""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -50,11 +51,11 @@ class MasterPathGuardTest(unittest.TestCase):
     def tree(self):
         return self.git(self.worktree, "write-tree").stdout.strip()
 
-    def invoke(self, tree=None, base_branch="master", base_sha=None, repo=None, worktree=None, extra=None):
+    def invoke(self, tree=None, base_branch="master", base_sha=None, repo=None, worktree=None, extra=None, env=None):
         command = [sys.executable, str(SCRIPT), "--repository-root", str(repo or self.repo), "--worktree-root", str(worktree or self.worktree), "--work-item", "REQ-001", "--issue", "ISSUE-001-guard", "--target-kind", "workspace", "--target-id", "workspace", "--issue-branch", BRANCH, "--base-branch", base_branch, "--base-sha", base_sha or self.base_sha, "--tree", tree or self.tree()]
         if extra:
             command.extend(extra)
-        proc = subprocess.run(command, capture_output=True, text=True)
+        proc = subprocess.run(command, capture_output=True, text=True, env=env)
         result = json.loads(proc.stdout)
         self.assertEqual(proc.returncode == 0, result["status"] == "PASS")
         return result
@@ -156,6 +157,20 @@ class MasterPathGuardTest(unittest.TestCase):
         unrelated = self.git(self.repo, "commit-tree", current_tree, "-m", "unrelated").stdout.strip()
         self.git(self.repo, "update-ref", "refs/dsh/issue-bases/REQ-001/ISSUE-001-guard/{}/workspace/workspace/master".format(BRANCH), unrelated)
         self.assertEqual(self.invoke(base_sha=unrelated)["status"], "BLOCKED")
+
+    def test_namespace_and_retired_marker_cannot_bypass_master_guard(self):
+        env = os.environ.copy()
+        env["GIT_NAMESPACE"] = "hidden"
+        self.assertEqual(self.invoke(env=env)["status"], "PASS")
+        marker = "refs/dsh/retired-topic-bindings/heads/{}/{}/{}/workspace/workspace/master".format("REQ-001", "ISSUE-001-guard", BRANCH)
+        self.git(self.repo, "update-ref", marker, self.base_sha)
+        self.assertEqual(self.invoke()["status"], "BLOCKED")
+        self.git(self.repo, "update-ref", "--no-deref", "-d", marker)
+        self.git(self.repo, "symbolic-ref", marker, "refs/heads/master")
+        master_before = self.git(self.repo, "rev-parse", "refs/heads/master").stdout.strip()
+        self.assertEqual(self.invoke()["status"], "BLOCKED")
+        self.assertEqual(self.git(self.repo, "symbolic-ref", marker).stdout.strip(), "refs/heads/master")
+        self.assertEqual(self.git(self.repo, "rev-parse", "refs/heads/master").stdout.strip(), master_before)
 
     def test_tree_replacement_cannot_bypass_guard(self):
         original_tree = self.tree()

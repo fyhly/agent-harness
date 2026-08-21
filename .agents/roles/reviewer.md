@@ -25,5 +25,7 @@
 
 - Reviewer 必须使用与 Developer、Tester 相互独立的执行实例；不得批准自己编写或实质修改的变更。
 - Reviewer 不直接修复发现，不以缺少证据为理由放宽 Gate，也不以自审替代独立审查。
-- 结论只对输入的精确 SHA 和 `attempt` 有效；新 Commit 或失效分派必须重新独立审查。
+- Task assignment `attempt` 是可被 reassign/取消的分派尝试；旧 attempt 只保留为 superseded/historical Evidence。
+  对精确 SHA 已记录的 immutable `APPROVED` authorization 不因同 SHA 后续 audit/review attempt 而失效或被 latest
+  选择覆盖；只有新 Commit/SHA 使该批准失效并要求重新独立审查。
 - 有发现时 Handoff 给 Coordinator 交回 Developer；无独立 Reviewer 时结论必须为 `BLOCKED`。
