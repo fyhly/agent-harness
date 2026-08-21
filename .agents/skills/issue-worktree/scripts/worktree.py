@@ -776,18 +776,19 @@ def migrate_retired_binding(
     expected_markers = {str(state["retired_head_ref"]), str(state["retired_base_ref"])}
     legacy_markers = {str(state["legacy_retired_head_ref"]), str(state["legacy_retired_base_ref"])}
     complete = markers == expected_markers and state["retired_head_sha"] is not None and state["retired_base_sha"] == base_sha and state["branch_sha"] == state["retired_head_sha"] and state["identity_sha"] is None and state["legacy_sha"] is None
-    adopted_mixed = markers == legacy_markers and state["legacy_retired_head_sha"] is not None and state["legacy_retired_base_sha"] == base_sha and state["branch_sha"] is not None and state["identity_sha"] == base_sha and state["legacy_sha"] is None
+    archived_sha = state["legacy_retired_head_sha"]
+    adopted_mixed = markers == legacy_markers and archived_sha is not None and state["legacy_retired_base_sha"] == archived_sha and state["branch_sha"] == base_sha and state["identity_sha"] == base_sha and state["legacy_sha"] is None
     if not complete and not adopted_mixed:
         raise ContractError("BLOCKED", branch, "retired/identity/legacy 状态不是唯一完整的可迁移状态", "恢复精确 retired refs、Branch 与 clean registered Worktree；禁止猜测归属", proofs, details=state)
     current_head = str(state["branch_sha"])
     proofs.extend(validate_retired_target(repo, target, branch, current_head, state))
     if adopted_mixed:
-        archived_head = str(state["legacy_retired_head_sha"])
+        archived_head = str(archived_sha)
         ancestor = run_git(repo, "merge-base", "--is-ancestor", archived_head, current_head)
-        proofs.append(evidence("命令输出", "git merge-base --is-ancestor <legacy-retired-head> <current-head>", command_reference(ancestor), "验证已采用 mixed state 的归档 HEAD 属于当前 Branch 历史"))
+        proofs.append(evidence("命令输出", "git merge-base --is-ancestor <legacy-retired-sha> <current-head>", command_reference(ancestor), "验证 identityless retired pair 的旧 SHA 属于当前 Branch 历史"))
         if ancestor.returncode:
-            raise ContractError("BLOCKED", branch, "legacy retired HEAD 不是当前精确 HEAD 的祖先", "人工 reconciliation；禁止迁移 mixed state", proofs, details=state)
-        transaction = "start\nverify refs/heads/{branch} {head}\nverify {identity} {base}\ndelete {retired_head_ref} {archived}\ndelete {retired_base_ref} {base}\nprepare\ncommit\n".format(branch=branch, head=current_head, identity=state["identity_ref"], base=base_sha, retired_head_ref=state["legacy_retired_head_ref"], archived=archived_head, retired_base_ref=state["legacy_retired_base_ref"])
+            raise ContractError("BLOCKED", branch, "identityless retired SHA 不是当前精确 HEAD 的祖先", "人工 reconciliation；禁止迁移 mixed state", proofs, details=state)
+        transaction = "start\nverify refs/heads/{branch} {head}\nverify {identity} {head}\nverify {legacy} {zero}\nverify {identity_retired_head} {zero}\nverify {identity_retired_base} {zero}\ndelete {retired_head_ref} {archived}\ndelete {retired_base_ref} {archived}\nprepare\ncommit\n".format(branch=branch, head=current_head, identity=state["identity_ref"], legacy=state["legacy_ref"], identity_retired_head=state["retired_head_ref"], identity_retired_base=state["retired_base_ref"], zero="0" * len(current_head), retired_head_ref=state["legacy_retired_head_ref"], archived=archived_head, retired_base_ref=state["legacy_retired_base_ref"])
         removed_head_ref, removed_base_ref = str(state["legacy_retired_head_ref"]), str(state["legacy_retired_base_ref"])
     else:
         archived_head = str(state["retired_head_sha"])

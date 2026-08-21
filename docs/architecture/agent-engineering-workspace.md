@@ -125,7 +125,8 @@ handoff、cleanup 与 guard 的共同事实来源。历史 topic-only Binding �
 `BLOCKED`；cleanup 只能在请求身份推导的精确 clean registered Worktree 上建立完整 Work Item/Issue retirement
 archive，且保持阻塞。retired marker 优先于任何 identity ref；Human/Coordinator 必须显式执行
 `migrate-retired-binding`，在机械验证 path/branch/base/HEAD/clean registration 后原子替换为 identity binding；
-仅兼容能证明 exact identity、完整旧式 retired pair 及归档 HEAD ancestry 的历史重试状态。随后才可 cleanup。缺失路径
+仅兼容当前 Branch HEAD、exact identity、请求 Base SHA 三者相等，旧式 identityless retired head/base pair 同为一个旧祖先
+SHA（允许等于当前）的历史重试状态，并以 CAS 只删除该 pair、保留当前 Branch/identity。随后才可 cleanup。缺失路径
 不能发起 identityless retirement，Branch 永不删除；不得猜测或继承。
 
 创建、检查和安全清理由 [Issue Worktree Skill](../../.agents/skills/issue-worktree/SKILL.md) 完成；操作必须

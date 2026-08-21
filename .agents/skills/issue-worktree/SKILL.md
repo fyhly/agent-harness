@@ -129,8 +129,9 @@ details: 已解析的 Repo、Worktree、Branch、HEAD 与 clean 状态；不适�
   原子转为包含完整 Work Item/Issue 的 `refs/dsh/retired-topic-bindings/**`，随后保持 `BLOCKED`，不得先移除 Worktree。
   retired marker（含 mixed identity+retired）始终阻塞 create/reuse/cleanup。Human/Coordinator 必须显式执行
   `migrate-retired-binding`：该动作验证精确 path/branch/base/HEAD 与 clean registration；常规状态必须无 legacy/identity/歧义，
-  仅为兼容旧重试状态接受 exact identity 加完整旧式 retired pair，且归档 HEAD 必须是当前 HEAD 祖先。随后以单一
-  `update-ref` 事务删除对应 retired markers 并建立或保留 identity binding；否则 `BLOCKED`。路径已缺失时 identityless
+  仅为兼容旧重试状态接受 Branch HEAD、exact identity 与请求 Base SHA 三者相等，加上 head/base 同为一个旧 SHA 的完整
+  identityless retired pair，且该旧 SHA 必须是当前 HEAD 的祖先（允许相等）。随后以单一 `update-ref` CAS 事务只删除该 pair
+  并保留当前 Branch/identity binding；否则 `BLOCKED`。路径已缺失时 identityless
   legacy 不得发起或认领成功；missing-target retry 只接受先前已证明的精确 identity binding。Branch 永不删除。
 - 同一精确目标的写动作必须由调用方串行化；不同 Issue 可独立执行。`update-ref`、`worktree add/remove` 非零或
   超时时回读 Branch、active legacy binding、retired refs、worktree registration 与目标路径，在
