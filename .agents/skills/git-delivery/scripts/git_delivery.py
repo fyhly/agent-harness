@@ -1098,40 +1098,47 @@ def verify_owned_directory(descriptor: int) -> None:
         raise DeliveryError("BLOCKED", "review_authorization", "local gate ledger 目录必须由当前用户拥有且不可被 group/world 写入", "修复 Git common-dir/dsh 的 owner/权限后重试")
 
 
-def open_authorization_parent(details: Dict[str, object], attempt: int, reviewed_sha: str, create: bool) -> Tuple[int, str, Path]:
+def authorization_parts(details: Dict[str, object]) -> Tuple[str, ...]:
+    return ("dsh", "review-authorizations", str(details["work_item"]), str(details["issue"]))
+
+
+def close_descriptors(descriptors: List[int]) -> None:
+    for descriptor in reversed(descriptors):
+        os.close(descriptor)
+
+
+def open_authorization_parent(details: Dict[str, object], attempt: int, reviewed_sha: str, create: bool) -> Tuple[List[int], str, Path]:
     common_dir = Path(str(details["git_common_dir"]))
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptors: List[int] = []
     try:
-        current = os.open(str(common_dir), flags)
-        verify_owned_directory(current)
-        for part in ("dsh", "review-authorizations", str(details["work_item"]), str(details["issue"])):
+        descriptors.append(os.open(str(common_dir), flags))
+        verify_owned_directory(descriptors[-1])
+        for part in authorization_parts(details):
             try:
-                child = os.open(part, flags, dir_fd=current)
+                child = os.open(part, flags, dir_fd=descriptors[-1])
             except FileNotFoundError:
                 if not create:
                     raise DeliveryError("BLOCKED", "review_authorization", "当前 Work Item/Issue/attempt/SHA 的 local gate authorization 不存在", "Independent Review APPROVED 后先执行 authorize-review")
                 try:
-                    os.mkdir(part, 0o700, dir_fd=current)
+                    os.mkdir(part, 0o700, dir_fd=descriptors[-1])
                 except FileExistsError:
                     pass
-                child = os.open(part, flags, dir_fd=current)
+                child = os.open(part, flags, dir_fd=descriptors[-1])
             try:
                 verify_owned_directory(child)
             except Exception:
                 os.close(child)
                 raise
-            os.close(current)
-            current = child
+            descriptors.append(child)
     except DeliveryError:
-        if "current" in locals():
-            os.close(current)
+        close_descriptors(descriptors)
         raise
     except OSError as exc:
-        if "current" in locals():
-            os.close(current)
+        close_descriptors(descriptors)
         raise DeliveryError("BLOCKED", "review_authorization", "无法通过 anchored directory FD 打开 local gate ledger；路径可能是 symlink 或非目录", "修复 Git common-dir/dsh 的路径、owner 与权限后重试") from exc
     filename = "attempt-{}-{}.json".format(attempt, reviewed_sha)
-    return current, filename, authorization_path(details, attempt, reviewed_sha)
+    return descriptors, filename, authorization_path(details, attempt, reviewed_sha)
 
 
 def authorization_payload(details: Dict[str, object], reviewer: str, attempt: int, reviewed_sha: str, evidence_items: List[str]) -> Dict[str, object]:
@@ -1148,7 +1155,7 @@ def authorization_payload(details: Dict[str, object], reviewer: str, attempt: in
     }
 
 
-def read_authorization_at(parent_fd: int, filename: str) -> Dict[str, object]:
+def open_authorization_at(parent_fd: int, filename: str) -> int:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(filename, flags, dir_fd=parent_fd)
@@ -1156,23 +1163,116 @@ def read_authorization_at(parent_fd: int, filename: str) -> Dict[str, object]:
         raise DeliveryError("BLOCKED", "review_authorization", "当前 Work Item/Issue/attempt/SHA 的 local gate authorization 不存在", "Independent Review APPROVED 后先执行 authorize-review") from exc
     except OSError as exc:
         raise DeliveryError("BLOCKED", "review_authorization", "无法通过 anchored directory FD 打开 local gate authorization", "修复 Git common-dir/dsh 权限后重试") from exc
+    metadata = os.fstat(descriptor)
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o600:
+        os.close(descriptor)
+        raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 必须是当前用户拥有的 0600 普通文件", "修复或人工移开冲突文件后重新记录")
+    return descriptor
+
+
+def read_authorization_descriptor(descriptor: int) -> Tuple[Dict[str, object], bytes]:
     try:
-        metadata = os.fstat(descriptor)
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o600:
-            raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 必须是当前用户拥有的 0600 普通文件", "修复或人工移开冲突文件后重新记录")
-        with os.fdopen(descriptor, "r", encoding="utf-8") as handle:
-            descriptor = -1
-            payload = json.load(handle)
-    except DeliveryError:
-        raise
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        chunks = []
+        while True:
+            chunk = os.read(descriptor, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        serialized = b"".join(chunks)
+        payload = json.loads(serialized.decode("utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 不是可读 JSON", "修复或人工移开冲突文件后重新记录") from exc
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
     if not isinstance(payload, dict):
         raise DeliveryError("BLOCKED", "review_authorization", "local gate authorization 必须是结构化 JSON object", "修复或人工移开冲突文件后重新记录")
-    return payload
+    return payload, serialized
+
+
+def read_authorization_at(parent_fd: int, filename: str) -> Dict[str, object]:
+    descriptor = open_authorization_at(parent_fd, filename)
+    try:
+        payload, _ = read_authorization_descriptor(descriptor)
+        return payload
+    finally:
+        os.close(descriptor)
+
+
+def inode_reference(metadata: os.stat_result) -> str:
+    return "dev={};ino={};mode={:04o};uid={};nlink={}".format(
+        metadata.st_dev, metadata.st_ino, stat.S_IMODE(metadata.st_mode), metadata.st_uid, metadata.st_nlink
+    )
+
+
+def verify_authorization_namespace(details: Dict[str, object], held_directories: List[int], receipt_fd: int, filename: str, serialized: bytes) -> Dict[str, object]:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    canonical_directories: List[int] = []
+    canonical_receipt = -1
+    try:
+        canonical_directories.append(os.open(str(details["git_common_dir"]), flags))
+        for index, held in enumerate(held_directories):
+            if index:
+                canonical_directories.append(os.open(authorization_parts(details)[index - 1], flags, dir_fd=canonical_directories[-1]))
+            verify_owned_directory(held)
+            verify_owned_directory(canonical_directories[index])
+            held_metadata = os.fstat(held)
+            canonical_metadata = os.fstat(canonical_directories[index])
+            held_identity = (held_metadata.st_dev, held_metadata.st_ino, stat.S_IFMT(held_metadata.st_mode), stat.S_IMODE(held_metadata.st_mode), held_metadata.st_uid)
+            canonical_identity = (canonical_metadata.st_dev, canonical_metadata.st_ino, stat.S_IFMT(canonical_metadata.st_mode), stat.S_IMODE(canonical_metadata.st_mode), canonical_metadata.st_uid)
+            if held_identity != canonical_identity:
+                raise OSError("directory component {} changed inode/mode/owner".format(index))
+        canonical_receipt = open_authorization_at(canonical_directories[-1], filename)
+        held_metadata = os.fstat(receipt_fd)
+        canonical_metadata = os.fstat(canonical_receipt)
+        held_identity = (held_metadata.st_dev, held_metadata.st_ino, stat.S_IFMT(held_metadata.st_mode), stat.S_IMODE(held_metadata.st_mode), held_metadata.st_uid)
+        canonical_identity = (canonical_metadata.st_dev, canonical_metadata.st_ino, stat.S_IFMT(canonical_metadata.st_mode), stat.S_IMODE(canonical_metadata.st_mode), canonical_metadata.st_uid)
+        if held_identity != canonical_identity:
+            raise OSError("receipt changed inode/mode/owner")
+        held_payload, held_serialized = read_authorization_descriptor(receipt_fd)
+        canonical_payload, canonical_serialized = read_authorization_descriptor(canonical_receipt)
+        if held_serialized != serialized or canonical_serialized != serialized or held_payload != canonical_payload:
+            raise OSError("receipt content changed")
+        return {"canonical": inode_reference(canonical_metadata), "held": inode_reference(held_metadata), "directory_count": len(held_directories)}
+    except (DeliveryError, OSError) as exc:
+        raise DeliveryError(
+            "FAIL",
+            "review_authorization.namespace",
+            "local gate authorization namespace drift：{}".format(str(exc)),
+            "已拒绝 authorization；依据 reconciliation Evidence 修复 canonical ledger namespace 后重试",
+        ) from exc
+    finally:
+        if canonical_receipt >= 0:
+            os.close(canonical_receipt)
+        close_descriptors(canonical_directories)
+
+
+def observe_authorization_descriptor(descriptor: int) -> Dict[str, object]:
+    observation: Dict[str, object] = {"state": "PRESENT", "inode": inode_reference(os.fstat(descriptor))}
+    try:
+        _, serialized = read_authorization_descriptor(descriptor)
+        observation["sha256"] = hashlib.sha256(serialized).hexdigest()
+    except DeliveryError as exc:
+        observation["content"] = "UNREADABLE: {}".format(exc.cause)
+    return observation
+
+
+def observe_canonical_authorization(details: Dict[str, object], filename: str) -> Dict[str, object]:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    directories: List[int] = []
+    receipt = -1
+    try:
+        directories.append(os.open(str(details["git_common_dir"]), flags))
+        for part in authorization_parts(details):
+            directories.append(os.open(part, flags, dir_fd=directories[-1]))
+        receipt = os.open(filename, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=directories[-1])
+        return observe_authorization_descriptor(receipt)
+    except FileNotFoundError:
+        return {"state": "ABSENT"}
+    except OSError as exc:
+        return {"state": "UNKNOWN", "error": str(exc)}
+    finally:
+        if receipt >= 0:
+            os.close(receipt)
+        close_descriptors(directories)
 
 
 def authorization_is_valid(payload: Dict[str, object], details: Dict[str, object], attempt: int, reviewed_sha: str) -> bool:
@@ -1198,6 +1298,53 @@ def authorization_is_valid(payload: Dict[str, object], details: Dict[str, object
     )
 
 
+def reconcile_authorization_namespace_drift(
+    details: Dict[str, object],
+    proofs: List[Dict[str, str]],
+    directories: List[int],
+    receipt_fd: int,
+    filename: str,
+    created: bool,
+    drift: DeliveryError,
+) -> DeliveryError:
+    cleanup = "NOT_APPLICABLE"
+    cleanup_error = None
+    if created:
+        try:
+            os.unlink(filename, dir_fd=directories[-1])
+            os.fsync(directories[-1])
+            cleanup = "SUCCEEDED"
+        except OSError as exc:
+            cleanup = "FAILED"
+            cleanup_error = str(exc)
+    original = observe_authorization_descriptor(receipt_fd)
+    canonical = observe_canonical_authorization(details, filename)
+    reconciliation = {"cleanup": cleanup, "original_fd": original, "canonical_path": canonical}
+    if cleanup_error:
+        reconciliation["cleanup_error"] = cleanup_error
+    details["review_authorization_reconciliation"] = reconciliation
+    proofs.append(
+        evidence(
+            "本地 Gate",
+            "review_authorization namespace reconciliation",
+            "cleanup={}; original={}; canonical={}".format(cleanup, original, canonical),
+            "namespace drift 后回读原 receipt FD 与 canonical path；仅通过原 parent dir_fd 清理本次创建项",
+        )
+    )
+    changed = []
+    if created and cleanup != "SUCCEEDED":
+        changed = ["review_authorization@{};namespace=unknown".format(original.get("inode", "dev=UNKNOWN;ino=UNKNOWN"))]
+    return DeliveryError(
+        "FAIL",
+        drift.location,
+        drift.cause,
+        "cleanup 成功，无持久化本次目标；修复 canonical ledger namespace 后重试" if cleanup == "SUCCEEDED" else "保留实际 inode 与 namespace reconciliation Evidence，人工定位 moved namespace 后处理；不得按 canonical path 假定成功",
+        proofs,
+        changed_targets=changed,
+        details=details,
+    )
+
+
 def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, str]], reviewer: Optional[str], reviewed_sha: Optional[str], attempt_value: Optional[str], evidence_items: Optional[List[str]]) -> Dict[str, object]:
     if not reviewer or not REVIEWER_RE.fullmatch(reviewer):
         raise DeliveryError("BLOCKED", "reviewer", "Reviewer identity 必须非空且符合安全字符约束", "提供实际 Independent Reviewer identity", proofs, details=details)
@@ -1211,32 +1358,37 @@ def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, s
         raise DeliveryError("BLOCKED", "review_evidence", "Review evidence 必须至少包含一条非空引用", "通过 --review-evidence 记录非空 Review Evidence", proofs, details=details)
     normalized_evidence = [item.strip() for item in evidence_items]
     expected = authorization_payload(details, reviewer, attempt, reviewed_sha, normalized_evidence)
-    parent_fd, filename, path = open_authorization_parent(details, attempt, reviewed_sha, create=True)
+    directories, filename, path = open_authorization_parent(details, attempt, reviewed_sha, create=True)
+    parent_fd = directories[-1]
     serialized = (json.dumps(expected, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     descriptor = -1
     created = False
+    idempotent = False
     try:
         try:
-            descriptor = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent_fd)
+            descriptor = os.open(filename, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=parent_fd)
             created = True
         except FileExistsError:
-            existing = read_authorization_at(parent_fd, filename)
-            if existing != expected:
+            descriptor = open_authorization_at(parent_fd, filename)
+            idempotent = True
+        if created:
+            offset = 0
+            while offset < len(serialized):
+                written = os.write(descriptor, serialized[offset:])
+                if written <= 0:
+                    raise OSError("local gate authorization write made no progress")
+                offset += written
+            os.fsync(descriptor)
+            os.fsync(parent_fd)
+        payload, observed_serialized = read_authorization_descriptor(descriptor)
+        if payload != expected or observed_serialized != serialized:
+            if idempotent:
                 raise DeliveryError("BLOCKED", "review_authorization", "同一身份/attempt/SHA 的 immutable authorization 已存在且内容冲突", "保留现有 ledger；选择正确 attempt 或人工核对冲突", proofs, details=details)
-            details["review_authorization"] = existing
-            details["review_authorization_path"] = str(path)
-            return result("PASS", "相同 Independent Review authorization 已存在，幂等确认", proofs=proofs, details=details)
-        offset = 0
-        while offset < len(serialized):
-            written = os.write(descriptor, serialized[offset:])
-            if written <= 0:
-                raise OSError("local gate authorization write made no progress")
-            offset += written
-        os.fsync(descriptor)
-        os.close(descriptor)
-        descriptor = -1
-        os.fsync(parent_fd)
-        payload = read_authorization_at(parent_fd, filename)
+            raise DeliveryError("FAIL", "review_authorization", "local gate authorization 后置回读不一致", "保留 immutable 文件并人工核对", proofs, changed_targets=[str(path)], details=details)
+        try:
+            namespace = verify_authorization_namespace(details, directories, descriptor, filename, serialized)
+        except DeliveryError as drift:
+            raise reconcile_authorization_namespace_drift(details, proofs, directories, descriptor, filename, created, drift)
     except DeliveryError:
         raise
     except OSError as exc:
@@ -1244,19 +1396,21 @@ def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, s
     finally:
         if descriptor >= 0:
             os.close(descriptor)
-        os.close(parent_fd)
-    if payload != expected:
-        raise DeliveryError("FAIL", "review_authorization", "local gate authorization 后置回读不一致", "保留 immutable 文件并人工核对", proofs, changed_targets=[str(path)], details=details)
-    proofs.append(evidence("本地 Gate", str(path), "reviewed_sha={}; attempt={}; mode=0600".format(reviewed_sha, attempt), "Git Delivery 通过 anchored FD 直接记录 Independent Review APPROVED authorization"))
+        close_descriptors(directories)
+    proofs.append(evidence("本地 Gate", str(path), "reviewed_sha={}; attempt={}; mode=0600; {}".format(reviewed_sha, attempt, namespace["canonical"]), "Git Delivery 重新打开 canonical chain，并验证全部目录及 receipt inode/content/mode/owner"))
     details["review_authorization"] = payload
     details["review_authorization_path"] = str(path)
-    return result("PASS", "已记录 immutable local Independent Review authorization", changed_targets=[str(path)], proofs=proofs, next_action="执行 push；Work Item Issue Markdown 仅作非权威投影", details=details)
+    details["review_authorization_namespace"] = namespace
+    if idempotent:
+        return result("PASS", "相同 Independent Review authorization 已存在且 canonical inode 已验证，幂等确认", proofs=proofs, details=details)
+    return result("PASS", "已记录并验证 canonical immutable local Independent Review authorization", changed_targets=[str(path)], proofs=proofs, next_action="执行 push；Work Item Issue Markdown 仅作非权威投影", details=details)
 
 
 def validate_review_authorization(details: Dict[str, object], attempt_value: Optional[str], proofs: List[Dict[str, str]]) -> None:
     attempt = review_attempt(attempt_value, proofs, details)
     local_sha = str(details["local_sha"]).lower()
-    parent_fd, filename, path = open_authorization_parent(details, attempt, local_sha, create=False)
+    directories, filename, path = open_authorization_parent(details, attempt, local_sha, create=False)
+    parent_fd = directories[-1]
     attempt_pattern = re.compile(r"^attempt-([1-9][0-9]*)-" + re.escape(local_sha) + r"\.json$")
     try:
         payload = read_authorization_at(parent_fd, filename)
@@ -1279,7 +1433,7 @@ def validate_review_authorization(details: Dict[str, object], attempt_value: Opt
     except OSError as exc:
         raise DeliveryError("BLOCKED", "review_authorization", "无法 anchored 枚举当前 SHA 的 Review attempts", "修复 local gate ledger 权限后重试", proofs, details=details) from exc
     finally:
-        os.close(parent_fd)
+        close_descriptors(directories)
     if recorded_attempts and attempt != max(recorded_attempts):
         raise DeliveryError("BLOCKED", "review_authorization", "当前 SHA 已有更新 Review attempt，旧 authorization 已失效", "使用最新 attempt 的 APPROVED authorization", proofs, details=details)
     proofs.append(evidence("本地 Gate", str(path), "reviewed_sha={}; attempt={}; mode=0600".format(local_sha, attempt), "Push 前通过 anchored FD 消费当前 SHA 的 Review authorization"))

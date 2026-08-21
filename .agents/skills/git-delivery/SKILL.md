@@ -136,7 +136,11 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
   非空 Evidence。实现以 `O_DIRECTORY|O_NOFOLLOW` 打开已验证 Git common-dir，所有派生组件仅通过 anchored
   `dir_fd` no-follow 遍历/创建并 `fstat` 验证 effective uid owner 且拒绝 group/world writable；receipt 直接用
   `O_CREAT|O_EXCL|O_NOFOLLOW` mode 0600 创建、write/fsync 并 anchored 回读，不使用 pathname check-then-use、
-  `mkstemp/link/open` 组合。相同内容重复记录幂等 `PASS`；同路径不同内容 `BLOCKED` 且不覆盖。
+  `mkstemp/link/open` 组合。写入后从 common-dir 重新打开 canonical chain，逐级核对所有目录及 receipt 与 held FD
+  的 dev/inode/mode/owner，并核对 receipt 精确 bytes；namespace drift 一律 `FAIL`。本次新建项只通过原 parent
+  `dir_fd` best-effort unlink+fsync，随后回读原 FD 与 canonical path：清理成功不报告持久 changed target，失败则报告
+  实际 dev/inode 与 unknown moved namespace，不把 derived canonical path 伪报为副作用。相同内容重复记录也须通过
+  canonical inode 校验才幂等 `PASS`；同路径不同内容 `BLOCKED` 且不覆盖。
 - `push`：在该动作触达任何 Remote 读取或写入前，仅从当前 HEAD 与 `--review-attempt` 推导上述 local gate
   ledger entry，并经 anchored FD 验证 owner、0600 普通文件及全部精确字段。最大 attempt 只统计同目录中能以
   no-follow 打开、owner/mode 正确且精确匹配当前 Work Item/Issue/SHA 结构的 entry；更高编号的 malformed 文件、

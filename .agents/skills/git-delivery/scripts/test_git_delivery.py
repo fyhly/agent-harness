@@ -464,27 +464,102 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(blocked["status"], "BLOCKED")
         self.assertIn("group/world", blocked["summary"])
 
-    def test_authorization_write_stays_on_open_directory_after_parent_rename(self) -> None:
+    def test_authorization_create_parent_rename_fails_and_cleans_orphan(self) -> None:
         committed = self.commit_delivery_change()
         details = committed["details"]
         sha = committed["details"]["commit_sha"]
         original = delivery.open_authorization_parent
         moved = self.base / "renamed-ledger-parent"
+        filename = "attempt-1-{}.json".format(sha)
 
         def rename_after_open(call_details, attempt, reviewed_sha, create):
-            descriptor, filename, path = original(call_details, attempt, reviewed_sha, create)
+            descriptors, opened_filename, path = original(call_details, attempt, reviewed_sha, create)
             path.parent.rename(moved)
             path.parent.mkdir(mode=0o700)
-            return descriptor, filename, path
+            return descriptors, opened_filename, path
 
         delivery.open_authorization_parent = rename_after_open
         try:
-            result = delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
+            with self.assertRaises(delivery.DeliveryError) as raised:
+                delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
         finally:
             delivery.open_authorization_parent = original
-        self.assertEqual(result["status"], "PASS")
-        self.assertTrue((moved / "attempt-1-{}.json".format(sha)).is_file())
-        self.assertFalse(Path(result["details"]["review_authorization_path"]).exists())
+        failure = raised.exception
+        self.assertEqual(failure.status, "FAIL")
+        self.assertEqual(failure.changed_targets, [])
+        self.assertEqual(failure.details["review_authorization_reconciliation"]["cleanup"], "SUCCEEDED")
+        self.assertEqual(failure.details["review_authorization_reconciliation"]["original_fd"]["state"], "PRESENT")
+        self.assertEqual(failure.details["review_authorization_reconciliation"]["canonical_path"]["state"], "ABSENT")
+        self.assertFalse((moved / filename).exists())
+        self.assertFalse((Path(details["git_common_dir"]) / "dsh/review-authorizations/REQ-001/ISSUE-001-deliver-story" / filename).exists())
+
+    def test_authorization_idempotent_parent_rename_rejects_identical_canonical_copy(self) -> None:
+        committed = self.commit_delivery_change()
+        details = committed["details"]
+        sha = committed["details"]["commit_sha"]
+        recorded = delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
+        receipt = Path(recorded["details"]["review_authorization_path"])
+        serialized = receipt.read_bytes()
+        original = delivery.open_authorization_parent
+        moved = self.base / "renamed-existing-ledger-parent"
+
+        def rename_after_open(call_details, attempt, reviewed_sha, create):
+            descriptors, filename, path = original(call_details, attempt, reviewed_sha, create)
+            path.parent.rename(moved)
+            path.parent.mkdir(mode=0o700)
+            replacement = path.parent / filename
+            replacement.write_bytes(serialized)
+            replacement.chmod(0o600)
+            return descriptors, filename, path
+
+        delivery.open_authorization_parent = rename_after_open
+        try:
+            with self.assertRaises(delivery.DeliveryError) as raised:
+                delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
+        finally:
+            delivery.open_authorization_parent = original
+        failure = raised.exception
+        self.assertEqual(failure.status, "FAIL")
+        self.assertEqual(failure.changed_targets, [])
+        self.assertEqual(failure.details["review_authorization_reconciliation"]["cleanup"], "NOT_APPLICABLE")
+        self.assertEqual(failure.details["review_authorization_reconciliation"]["canonical_path"]["state"], "PRESENT")
+        self.assertNotEqual((moved / receipt.name).stat().st_ino, receipt.stat().st_ino)
+
+    def test_authorization_cleanup_failure_reports_actual_inode_not_canonical_path(self) -> None:
+        committed = self.commit_delivery_change()
+        details = committed["details"]
+        sha = committed["details"]["commit_sha"]
+        original_open = delivery.open_authorization_parent
+        original_unlink = delivery.os.unlink
+        moved = self.base / "renamed-cleanup-failure-parent"
+        filename = "attempt-1-{}.json".format(sha)
+
+        def rename_after_open(call_details, attempt, reviewed_sha, create):
+            descriptors, opened_filename, path = original_open(call_details, attempt, reviewed_sha, create)
+            path.parent.rename(moved)
+            path.parent.mkdir(mode=0o700)
+            return descriptors, opened_filename, path
+
+        def fail_unlink(*args, **kwargs):
+            raise PermissionError("deterministic cleanup failure")
+
+        delivery.open_authorization_parent = rename_after_open
+        delivery.os.unlink = fail_unlink
+        try:
+            with self.assertRaises(delivery.DeliveryError) as raised:
+                delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
+        finally:
+            delivery.open_authorization_parent = original_open
+            delivery.os.unlink = original_unlink
+        failure = raised.exception
+        self.assertEqual(failure.status, "FAIL")
+        self.assertEqual(failure.details["review_authorization_reconciliation"]["cleanup"], "FAILED")
+        self.assertTrue((moved / filename).is_file())
+        self.assertEqual(len(failure.changed_targets), 1)
+        self.assertIn("dev=", failure.changed_targets[0])
+        self.assertIn("ino=", failure.changed_targets[0])
+        self.assertIn("namespace=unknown", failure.changed_targets[0])
+        self.assertNotIn(str(Path(details["git_common_dir"]) / "dsh"), failure.changed_targets[0])
 
     def test_authorization_rejects_vacuous_fields_and_symlink_ledger_components(self) -> None:
         self.commit_delivery_change()
