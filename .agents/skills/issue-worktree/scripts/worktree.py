@@ -22,10 +22,10 @@ SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 BRANCH_TYPES = {
     "REQ": "feature",
-    "BUG": "fix",
-    "INC": "hotfix",
-    "DEBT": "refactor",
-    "MAINT": "chore",
+    "BUG": "feature",
+    "INC": "feature",
+    "DEBT": "feature",
+    "MAINT": "feature",
 }
 
 

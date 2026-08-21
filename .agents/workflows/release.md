@@ -5,6 +5,11 @@
 把父 Work Item 在人工 Merge 后生成的唯一 Artifact 逐级推进，经 Production 验证和稳定观察形成可追溯
 Release。Release 不是顶层对象；Merge、Build、Deploy 或 Rollback 的单项成功都不等于发布完成。
 
+## 触发条件
+
+父 Work Item 已完成人工 Merge，存在归属 Release 记录且需要从唯一 Artifact 按级推进、Production 验证或稳定观察时进入
+Release；Release 不是顶层对象。
+
 ## 输入
 
 - 使用 [Release 模板](../templates/release.md) 且归属于父 Work Item 的记录；新日期型 Requirement 仅在真实
@@ -19,7 +24,8 @@ Release。Release 不是顶层对象；Merge、Build、Deploy 或 Rollback 的�
 ## 流程
 
 1. 验证 Release 归属于具体 Work Item；拒绝全局 `releases/` 或孤立 Release。
-2. 检查全部必需 Issue 的 Implementation DoD、Review、交付 Gate 和人工 Merge Evidence，记录剩余风险。
+2. 检查全部必需 Issue 的 Implementation DoD、Review、交付 Gate 和人工 Merge Evidence，以及
+   [Definition of Done](../policies/definition-of-done.md) 条件，记录剩余风险。
 3. 从 Merge 后默认分支确定 Commit，并验证一次 Build 的 Run 与该 Commit、Artifact ID 和不可变 Digest
    可追溯；不为 Daily、Staging 或 Production 重建。
 4. Artifact、Build、Deployment、Environment Testing 和 Production Metrics 固定为 `REQUIRED`；
@@ -27,7 +33,8 @@ Release。Release 不是顶层对象；Merge、Build、Deploy 或 Rollback 的�
    `NOT_APPLICABLE` 并附 Evidence。未知适用性使 Release `BLOCKED`。`REQUIRED` 能力只有
    `CONFIGURED` 才可尝试动作，每次动作单独记录 `PASS`、`FAIL`、`BLOCKED` 或未调用时的
    `NOT_CONFIGURED`。
-5. 调用 [Promotion](promotion.md) 协议，以同一 Digest 依次完成 Daily 和 Staging；任一 Gate 非
+5. 调用 [Promotion](promotion.md) 协议，按 [Environment Gates](../policies/environment-gates.md) 与
+   [Delivery Safety](../policies/delivery-safety.md) 以同一 Digest 依次完成 Daily 和 Staging；任一 Gate 非
    `PASS` 即停止，不跳级。
 6. Production 前取得绑定 Release ID、Commit、Digest、Production、范围、批准时间或有效窗口，以及
    rollout、migration、rollback 方案稳定 ID、Revision 和内容 Digest 的人工批准。rollout 方案冻结
@@ -53,24 +60,14 @@ Release。Release 不是顶层对象；Merge、Build、Deploy 或 Rollback 的�
 
 ## 推进条件
 
-- Release 前满足 [Definition of Done](../policies/definition-of-done.md) 的实现和 Work Item 条件；
-- Promotion 满足 [Environment Gates](../policies/environment-gates.md) 与
-  [Delivery Safety](../policies/delivery-safety.md)；
 - Production Approval 是不可复用的人工决策；Production 全部验证通过才可 `RELEASED`；
 - Provider 能力与动作结果始终分开，未知、未配置或缺失 Evidence 不得按成功处理。
 
-## 结果状态
+## 失败状态
 
 - `RELEASED`：Production Gate 的全部必需动作和检查均有当前 Digest 的 `PASS` Evidence。
 - `ROLLED_BACK`：已回滚到上一已验证 Digest 且恢复验证通过；明确不等于 `RELEASED`。
 - `FAIL`：环境动作或验证失败，且尚未验证恢复到安全状态。
 - `BLOCKED`：适用性、Provider、Artifact、上游 Gate、批准、权限或可信 Evidence 缺失。
-
-`ASK_HUMAN` 是决策请求，不是 Release 最终状态；等待决定期间最终状态保持 `BLOCKED`。
-
-## 当前 Provider 基线
-
-当前未验证面向本 Workspace 精确服务与环境目标的 Artifact、Build、Deployment、Environment Testing、
-Logs、Metrics、Tracing 和 Database Read-only Provider、endpoint、目标身份与平台动作 Evidence，所列能力均为
-`NOT_CONFIGURED`，Release 为 `BLOCKED`。当前动作记录 `NOT_CONFIGURED` 且不调用 Provider；待精确目标
-条件确认后重新 preflight。
+- `ASK_HUMAN`：需要 Production Approval 或存在超出已批准范围的发布/回滚取舍；等待决定期间最终状态保持 `BLOCKED`。
+- `NOT_CONFIGURED`：必需 Provider 能力未配置；能力返回该状态，依赖 Release 保持 `BLOCKED`。

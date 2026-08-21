@@ -3,46 +3,46 @@
 本文定义使用 `aliyun` CLI 只读查询阿里云日志服务 SLS 的公共流程，适用于原始日志检索、关键字或
 Trace ID 定位，以及 SQL 聚合分析。本文不创建或修改 Project、LogStore、索引及其他云资源。
 
-`master` 不保存业务目标。Project、LogStore、Endpoint 和环境标签必须来自业务分支中的 Service Runbook、
+`master` 不保存业务目标。Project、LogStore、Region 和环境标签必须来自业务分支中的 Service Runbook、
 当前 Provider Evidence 或用户明确确认；无法验证时停止查询，不猜测目标。
 
 ## 1. 前置检查
 
-要求 `aliyun` CLI 版本不低于 `3.3.8`，并使用现有登录配置：
+SLS 命令由插件 `aliyun-cli-sls` 提供，产品名是 `sls`：
 
 ```bash
 aliyun version
 aliyun configure list
+aliyun sls --help
 ```
+
+`aliyun log ...` 在当前 CLI 中不是有效产品，写成 `log` 会直接报 `'log' is not a valid product`。
+CLI 会静默忽略未知参数，因此拼错的参数名不会报错，只会被丢弃；参数名必须来自 `aliyun sls <命令> --help`。
+以上于 2026-08-17 用 `aliyun` `3.4.11` 只读验证。
 
 不得读取、打印或写入 AccessKey ID、AccessKey Secret、STS Token。若当前身份未配置或失效，应由用户通过
 组织批准的方式完成认证；查询任务本身不要求用户在对话中提供密钥。
 
-为本次查询生成一次会话标识，并在每条 SLS API 命令中携带统一 User-Agent：
-
-```bash
-SLS_SESSION_ID="$(openssl rand -hex 16)"
-SLS_USER_AGENT="AlibabaCloud-Agent-Skills/alibabacloud-sls-query/${SLS_SESSION_ID}"
-```
-
 填入已经验证的目标，不把真实值提交到公共文档：
 
 ```bash
-SLS_ENDPOINT="<verified-endpoint>"
+SLS_REGION="<verified-region>"
 SLS_PROJECT="<verified-project>"
 SLS_LOGSTORE="<verified-logstore>"
 ```
+
+`aliyun sls list-project --region "${SLS_REGION}"` 可以列出当前身份可见的 Project，但 `ListProject`
+通过不代表 Project 内可读；Project、LogStore 仍必须由 Service Runbook、Provider Evidence 或用户确认。
 
 ## 2. 查询前检查索引
 
 每次查询必须先读取索引：
 
 ```bash
-aliyun log get-index \
-  --endpoint "${SLS_ENDPOINT}" \
-  --project_name "${SLS_PROJECT}" \
-  --logstore_name "${SLS_LOGSTORE}" \
-  --user-agent "${SLS_USER_AGENT}"
+aliyun sls get-index \
+  --region "${SLS_REGION}" \
+  --project "${SLS_PROJECT}" \
+  --logstore "${SLS_LOGSTORE}"
 ```
 
 检查结果中的全文索引 `line`、字段索引 `keys`，以及计划用于 SQL 的字段是否启用了 `doc_value`：
@@ -65,8 +65,8 @@ SLS_INDEX_QUERY="<query-derived-from-current-index>"
 执行原始日志查询。必须使用 `get-logs-v2`，不要使用已废弃的 `get-logs`：
 
 ```bash
-aliyun log get-logs-v2 \
-  --endpoint "${SLS_ENDPOINT}" \
+aliyun sls get-logs-v2 \
+  --region "${SLS_REGION}" \
   --project "${SLS_PROJECT}" \
   --logstore "${SLS_LOGSTORE}" \
   --from "${SLS_FROM}" \
@@ -74,8 +74,7 @@ aliyun log get-logs-v2 \
   --query "${SLS_INDEX_QUERY}" \
   --line 100 \
   --offset 0 \
-  --reverse true \
-  --user-agent "${SLS_USER_AGENT}"
+  --reverse true
 ```
 
 常见查询按当前索引改写：
@@ -112,7 +111,11 @@ offset = 0, 100, 200, ...
 2. `get-index` 返回的字段、类型、大小写及 SQL `doc_value` 是否匹配查询。
 3. 查询语法是否属于索引检索或 SQL，是否错误混用了字段。
 4. `meta.progress` 是否完成，分页是否遗漏。
-5. Project、LogStore、Endpoint、网络和当前身份权限是否正确。
+5. Project、LogStore、Region、网络和当前身份权限是否正确。
+
+`ListProject` 成功而 Project 内接口返回 401 是常见组合：当前身份可能只有账号级列表权限。此时报告缺失的
+精确 action 与 resource（例如 `log:ListLogStores`、`log:GetIndex`、`log:GetLogStoreLogs`），由用户按组织
+流程申请，不改用其他账号重试。
 
 遇到 `Unauthorized` 或其他权限错误时立即停止，报告缺失权限和精确目标；不得要求在对话或文档中粘贴
 AK/SK，也不得自行切换账号。

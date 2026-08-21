@@ -16,15 +16,15 @@ service ID workspace: worktrees/<work-item-id>/<issue-id>-service-workspace/
 | Work Item 类型 | 分支前缀 | 完整格式 |
 | --- | --- | --- |
 | Requirement | `feature/` | `feature/<issue-topic>` |
-| Bug | `fix/` | `fix/<issue-topic>` |
-| Incident | `hotfix/` | `hotfix/<issue-topic>` |
-| Tech Debt | `refactor/` | `refactor/<issue-topic>` |
-| Maintenance | `chore/` | `chore/<issue-topic>` |
+| Bug | `feature/` | `feature/<issue-topic>` |
+| Incident | `feature/` | `feature/<issue-topic>` |
+| Tech Debt | `feature/` | `feature/<issue-topic>` |
+| Maintenance | `feature/` | `feature/<issue-topic>` |
 
-新日期型 Requirement 的 `issue-topic` 取 `ISSUE-<YYYYMMDD>-<slug>` 中的 `<slug>`；Bug、Incident、
-Tech Debt、Maintenance 和旧 Requirement 继续从 `ISSUE-<至少三位序号>-<slug>` 取 `<slug>`。Work Item
-ID、Issue 日期/序号和 Target ID 只决定归属与路径，不进入 Branch 名。同一 Target 不得为不同 Issue 复用
-同一语义后缀。
+五类 Work Item 的新建 Branch 前缀统一为 `feature/`。新日期型 Requirement 的 `issue-topic` 取
+`ISSUE-<YYYYMMDD>-<slug>` 中的 `<slug>`；Bug、Incident、Tech Debt、Maintenance 和旧 Requirement 继续从
+`ISSUE-<至少三位序号>-<slug>` 取 `<slug>`。Work Item ID、Issue 日期/序号和 Target ID 只决定归属与路径，
+不进入 Branch 名。同一 Target 不得为不同 Issue 复用同一语义后缀。
 
 ## 操作规则
 

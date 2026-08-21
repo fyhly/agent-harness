@@ -114,7 +114,7 @@ Runbook 路径固定为 `docs/runbooks/<service>-deployment.md`。接入只允�
 实际开发按 `worktrees/<work-item-id>/<issue-id>-<target>/` 隔离。`target_kind=service` 指向
 `repos/<service>/`，`target_kind=workspace` 指向 Workspace Repository 根；两者都使用确定性 Branch 与
 独立 Worktree，不保留 Workspace 原生 Git 例外。同一 Work Item、同一目标允许多个 Issue，各自使用
-`<type>/<issue-topic>` Branch。新日期型 Requirement 从 `ISSUE-<YYYYMMDD>-<slug>` 取 `<slug>`；Bug、
+`feature/<issue-topic>` Branch（五类前缀统一为 `feature/`）。新日期型 Requirement 从 `ISSUE-<YYYYMMDD>-<slug>` 取 `<slug>`；Bug、
 Incident、Tech Debt、Maintenance 和旧 Requirement 从 `ISSUE-<至少三位序号>-<slug>` 取 `<slug>`。
 Work Item ID、Issue 日期/序号和目标 ID 均不进入 Branch 名。
 

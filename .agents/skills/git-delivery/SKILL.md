@@ -115,9 +115,9 @@ Branch:    <type>/<issue-topic>
 Binding:   refs/dsh/issue-bases/<full-work-item-id>/<full-issue-id>/<branch>/<target-kind>/<target-id>/<base-branch>
 ```
 
-类型映射为 `REQ → feature`、`BUG → fix`、`INC → hotfix`、`DEBT → refactor`、
-`MAINT → chore`。`issue-topic` 取 Issue ID 去掉 `ISSUE-<序号|YYYYMMDD>-` 后的 slug；日期/序号和目标
-ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再保留 Bootstrap 原生 Git 例外。
+五类 Work Item 的新建 Branch 前缀统一为 `feature/`。`issue-topic` 取 Issue ID 去掉
+`ISSUE-<序号|YYYYMMDD>-` 后的 slug；日期/序号和目标 ID 不进入 Branch 名。`workspace` 因而使用同一
+Commit 契约，不再保留 Bootstrap 原生 Git 例外。
 
 ## 动作契约
 

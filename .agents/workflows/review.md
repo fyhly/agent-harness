@@ -25,8 +25,9 @@
    ```
 
    Reviewer 必须复审新 SHA，不得以旧批准、普通 Comment 或实现者再次自审替代。
-4. `APPROVED` 后调用 [Git Delivery](../skills/git-delivery/SKILL.md) 非 Force Push 同一 SHA；再调用
-   [GitHub Delivery](../skills/github-delivery/SKILL.md) 做 `preflight` 并创建或检查唯一 Draft PR。
+4. `APPROVED` 后调用 [Git Delivery](../skills/git-delivery/SKILL.md) 非 Force Push 同一 SHA；再按目标
+   Repository 来源和当前 preflight 选择匹配的交付 Provider，创建或检查唯一 Draft PR/MR。GitHub 目标使用
+   [GitHub Delivery](../skills/github-delivery/SKILL.md)。
 5. 获取当前 PR Head SHA 的 required CI，并执行 Formal Testing。任一失败进入 Troubleshooting 与
    Development；修复后重新 Local Verify → Commit → Independent Review → Push，新 SHA 使旧 Review、
    CI 与 Testing Evidence 失效。

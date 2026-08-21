@@ -578,10 +578,10 @@ exit "$status"
     def test_all_branch_mappings_and_unbounded_sequence(self) -> None:
         mappings = {
             "REQ": "feature",
-            "BUG": "fix",
-            "INC": "hotfix",
-            "DEBT": "refactor",
-            "MAINT": "chore",
+            "BUG": "feature",
+            "INC": "feature",
+            "DEBT": "feature",
+            "MAINT": "feature",
         }
         for number, (prefix, branch_type) in enumerate(mappings.items(), start=1000):
             work_item = "{}-{}".format(prefix, number)

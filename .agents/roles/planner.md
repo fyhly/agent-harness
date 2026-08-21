@@ -14,8 +14,8 @@
 
 ## 输出
 
-- 使用问题单模板（Issue Template）描述的问题单集合，每个问题单明确父工作项和精确目标
-  `{workspace | service+service-id}`。
+- 使用问题单模板（Issue Template）描述的问题单集合，每个问题单明确父工作项和精确目标；Service 目标
+  记录已确认 Service，Workspace 目标使用 `service: NOT_APPLICABLE`。
 - 每个问题单对应的方案，包括修改范围、步骤、测试、风险、回滚和完成定义（Definition of Done）。
 - 依赖图、阻塞项、待决问题和建议执行顺序。
 

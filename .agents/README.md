@@ -15,8 +15,7 @@
 [Environment Gates](policies/environment-gates.md) 定义 Build Once、逐级环境 Gate、Production 人工批准、
 发布后验证与回滚协议。
 
-当前 `github-cli` 仍为 `NOT_CONFIGURED`，GitHub 外部交付 Gate 保持 `BLOCKED`。仓库也没有真实服务、
-应用/流水线/环境端点、Artifact Digest、日志/指标/链路追踪的可观测范围或数据库只读目标；Artifact、
-Build、Deployment、Environment Testing、Observability 与 Database Read-only Provider 均为
-`NOT_CONFIGURED`，Daily、Staging、Production Gate 均为 `BLOCKED`。本地协议就绪不表示真实发布成功，
-当前不执行 Production 或伪造 `PASS`。
+Provider、Endpoint、Environment 与可观测能力的状态由每次任务的动态 preflight 和当前 Evidence 确定；
+执行外部动作前请读取 [Provider Status](policies/provider-status.md) 与
+[Environment Gates](policies/environment-gates.md)，并遵循具体 Skill 的输入、输出和安全契约。协议就绪不等于
+真实发布成功，未知或未验证结果不得视为成功。
