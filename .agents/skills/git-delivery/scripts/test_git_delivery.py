@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import shutil
 import shlex
-import stat
 import subprocess
 import sys
 import tempfile
@@ -358,6 +357,27 @@ exec "$REAL_GIT" "$@"
         self.stage_delivery_change()
         return self.invoke("commit", message="feat: deliver staged change")
 
+    def authority_ref(self, sha: str, attempt: int = 1, work_item: str = "REQ-001", issue: str = "ISSUE-001-deliver-story") -> str:
+        return "refs/dsh/review-authorizations/{}/{}/attempt-{}/{}".format(work_item, issue, attempt, sha)
+
+    def authority_blob(self, reference: str) -> tuple:
+        blob = self.git(self.target, "rev-parse", "--verify", reference).stdout.strip()
+        self.assertEqual(self.git(self.target, "cat-file", "-t", blob).stdout.strip(), "blob")
+        serialized = self.git(self.target, "cat-file", "blob", blob).stdout
+        return blob, serialized, json.loads(serialized)
+
+    def write_blob(self, serialized: str) -> str:
+        proc = subprocess.run(
+            ["git", "-C", str(self.target), "hash-object", "-w", "--stdin"],
+            input=serialized,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc.stdout.strip()
+
     def test_real_commit_push_inspect_and_idempotent_repeat(self) -> None:
         committed = self.commit_delivery_change()
         self.assertEqual(committed["status"], "PASS")
@@ -392,7 +412,7 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(repeated["status"], "PASS")
         self.assertEqual(repeated["changed_targets"], [])
 
-    def test_push_requires_derived_local_authorization_before_any_remote_access(self) -> None:
+    def test_push_requires_exact_derived_authority_ref_before_any_remote_access(self) -> None:
         first = self.commit_delivery_change()
         first_sha = first["details"]["commit_sha"]
         trap_env, remote_marker = self.remote_access_trap_env()
@@ -403,10 +423,15 @@ exec "$REAL_GIT" "$@"
         self.assertFalse(remote_marker.exists(), remote_marker.read_text() if remote_marker.exists() else "")
 
         authorized = self.invoke("authorize-review")
+        reference = self.authority_ref(first_sha)
         self.assertEqual(authorized["status"], "PASS")
-        ledger = Path(authorized["details"]["review_authorization_path"])
-        self.assertEqual(ledger, (self.repo / ".git").resolve() / "dsh" / "review-authorizations" / "REQ-001" / "ISSUE-001-deliver-story" / "attempt-1-{}.json".format(first_sha))
-        self.assertFalse((self.workspace / "work").exists())
+        self.assertEqual(authorized["details"]["review_authorization_ref"], reference)
+        self.assertNotIn("review_authorization_path", authorized["details"])
+        self.assertEqual(self.git(self.target, "check-ref-format", reference).returncode, 0)
+        blob, serialized, payload = self.authority_blob(reference)
+        self.assertEqual(authorized["details"]["review_authorization_blob"], blob)
+        self.assertEqual(serialized, delivery.serialize_authorization(payload))
+        self.assertFalse((self.repo / ".git" / "dsh").exists())
 
         (self.target / "second.txt").write_text("second\n", encoding="utf-8")
         self.git(self.target, "add", "second.txt")
@@ -416,167 +441,147 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(stale["status"], "BLOCKED")
         self.assertFalse(any("remote get-url" in item["source"] or "ls-remote" in item["source"] or " push " in item["source"] for item in stale["evidence"]))
 
-    def test_authorization_is_0600_create_if_absent_and_immutable(self) -> None:
+    def test_authorization_is_canonical_blob_create_if_absent_and_immutable(self) -> None:
         committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
         recorded = self.invoke("authorize-review", review_evidence=["finding-set", "review-run-42"])
-        path = Path(recorded["details"]["review_authorization_path"])
-        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(payload["reviewed_sha"], committed["details"]["commit_sha"])
+        reference = self.authority_ref(sha)
+        blob, serialized, payload = self.authority_blob(reference)
+        self.assertEqual(recorded["changed_targets"], ["{}@{}".format(reference, blob)])
+        self.assertEqual(payload["reviewed_sha"], sha)
         self.assertEqual(payload["owner"], "git-delivery")
-        self.assertEqual(self.invoke("authorize-review", review_evidence=["finding-set", "review-run-42"])["changed_targets"], [])
+        self.assertEqual(serialized, json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n")
+
+        repeated = self.invoke("authorize-review", review_evidence=["finding-set", "review-run-42"])
+        self.assertEqual(repeated["status"], "PASS")
+        self.assertEqual(repeated["changed_targets"], [])
         conflict = self.invoke("authorize-review", reviewer="different-reviewer", review_evidence=["different"])
         self.assertEqual(conflict["status"], "BLOCKED")
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), payload)
+        self.assertEqual(self.git(self.target, "rev-parse", reference).stdout.strip(), blob)
+
         self.assertEqual(self.invoke("authorize-review", review_attempt="2", review_evidence=["second-review"])["status"], "PASS")
         stale_attempt = self.invoke("push", review_authorized=False, review_attempt="1")
         self.assertEqual(stale_attempt["status"], "BLOCKED")
         self.assertIn("更新 Review attempt", stale_attempt["summary"])
 
-        path.chmod(0o644)
-        wrong_mode = self.invoke("push", review_authorized=False)
-        self.assertEqual(wrong_mode["status"], "BLOCKED")
-        self.assertIn("0600", wrong_mode["summary"])
-        path.chmod(0o600)
-        payload["issue"] = "ISSUE-999-wrong"
-        path.write_text(json.dumps(payload), encoding="utf-8")
-        path.chmod(0o600)
-        mismatch = self.invoke("push", review_authorized=False)
-        self.assertEqual(mismatch["status"], "BLOCKED")
-        self.assertFalse(any("ls-remote" in item["source"] or " push " in item["source"] for item in mismatch["evidence"]))
-
-    def test_malformed_higher_attempt_does_not_invalidate_latest_valid_receipt(self) -> None:
+    def test_authorization_reconciles_nonzero_and_timeout_after_exact_cas(self) -> None:
         committed = self.commit_delivery_change()
-        recorded = self.invoke("authorize-review")
-        valid = Path(recorded["details"]["review_authorization_path"])
-        malformed = valid.parent / "attempt-99-{}.json".format(committed["details"]["commit_sha"])
-        malformed.write_text('{"attempt":99,"issue":"wrong"}\n', encoding="utf-8")
-        malformed.chmod(0o600)
+        sha = committed["details"]["commit_sha"]
+        nonzero = self.invoke("authorize-review", env=self.failing_git_env("update-ref"))
+        self.assertEqual(nonzero["status"], "PASS", nonzero)
+        self.assertIn("非零或超时", nonzero["summary"])
+        self.assertEqual(self.git(self.target, "rev-parse", self.authority_ref(sha)).stdout.strip(), nonzero["details"]["review_authorization_blob"])
+
+        original = delivery.run_git
+        timeout_ref = self.authority_ref(sha, attempt=2)
+
+        def report_timeout_after_update(cwd, *args, **kwargs):
+            proc = original(cwd, *args, **kwargs)
+            if len(args) > 1 and args[0] == "update-ref" and args[1] == timeout_ref:
+                proc.returncode = 124
+                proc.timed_out = True
+            return proc
+
+        delivery.run_git = report_timeout_after_update
+        try:
+            timed_out = delivery.authorize_review_action(committed["details"], [], "independent-reviewer", sha, "2", ["timeout-review"])
+        finally:
+            delivery.run_git = original
+        self.assertEqual(timed_out["status"], "PASS")
+        self.assertIn("非零或超时", timed_out["summary"])
+        self.assertEqual(self.git(self.target, "rev-parse", timeout_ref).stdout.strip(), timed_out["details"]["review_authorization_blob"])
+
+    def test_authorization_cas_conflict_is_reconciled_without_overwrite(self) -> None:
+        committed = self.commit_delivery_change()
+        details = committed["details"]
+        sha = details["commit_sha"]
+        reference = self.authority_ref(sha)
+        original = delivery.run_git
+        competing_payload = delivery.authorization_payload(details, "competing-reviewer", 1, sha, ["competing-review"])
+        competing_blob = self.write_blob(delivery.serialize_authorization(competing_payload))
+
+        def install_competing_ref(cwd, *args, **kwargs):
+            if len(args) > 1 and args[0] == "update-ref" and args[1] == reference:
+                original(cwd, "update-ref", reference, competing_blob, "0" * len(competing_blob))
+            return original(cwd, *args, **kwargs)
+
+        delivery.run_git = install_competing_ref
+        try:
+            with self.assertRaises(delivery.DeliveryError) as raised:
+                delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["requested-review"])
+        finally:
+            delivery.run_git = original
+        self.assertEqual(raised.exception.status, "FAIL")
+        self.assertIn("冲突", raised.exception.cause)
+        self.assertEqual(self.git(self.target, "rev-parse", reference).stdout.strip(), competing_blob)
+        self.assertEqual(raised.exception.changed_targets, ["{}@{}".format(reference, competing_blob)])
+
+    def test_push_gate_reconfirms_exact_ref_after_latest_attempt_scan(self) -> None:
+        committed = self.commit_delivery_change()
+        details = committed["details"]
+        sha = details["commit_sha"]
+        reference = self.authority_ref(sha)
+        self.assertEqual(self.invoke("authorize-review")["status"], "PASS")
+        replacement = delivery.authorization_payload(details, "replacement-reviewer", 1, sha, ["replacement-review"])
+        replacement_blob = self.write_blob(delivery.serialize_authorization(replacement))
+        original = delivery.read_authorization_ref
+        calls = 0
+
+        def replace_after_attempt_scan(target, candidate_ref, call_details, missing_ok=False):
+            nonlocal calls
+            observed = original(target, candidate_ref, call_details, missing_ok)
+            if candidate_ref == reference:
+                calls += 1
+                if calls == 2:
+                    self.git(self.target, "update-ref", reference, replacement_blob)
+            return observed
+
+        delivery.read_authorization_ref = replace_after_attempt_scan
+        try:
+            with self.assertRaises(delivery.DeliveryError) as raised:
+                delivery.validate_review_authorization(details, "1", [])
+        finally:
+            delivery.read_authorization_ref = original
+        self.assertEqual(raised.exception.status, "BLOCKED")
+        self.assertIn("发生变化", raised.exception.cause)
+
+    def test_push_rejects_wrong_object_and_noncanonical_blob_before_remote(self) -> None:
+        committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
+        trap_env, remote_marker = self.remote_access_trap_env()
+
+        commit_ref = self.authority_ref(sha, attempt=1)
+        self.git(self.target, "update-ref", commit_ref, sha)
+        wrong_object = self.invoke("push", review_authorized=False, review_attempt="1", env=trap_env)
+        self.assertEqual(wrong_object["status"], "BLOCKED")
+        self.assertIn("Git blob", wrong_object["summary"])
+        self.git(self.target, "update-ref", "-d", commit_ref)
+
+        payload = delivery.authorization_payload(committed["details"], "independent-reviewer", 2, sha, ["review-report"])
+        noncanonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+        blob = self.write_blob(noncanonical)
+        self.git(self.target, "update-ref", self.authority_ref(sha, attempt=2), blob)
+        malformed = self.invoke("push", review_authorized=False, review_attempt="2", env=trap_env)
+        self.assertEqual(malformed["status"], "BLOCKED")
+        self.assertIn("canonical", malformed["summary"])
+        self.assertFalse(remote_marker.exists(), remote_marker.read_text() if remote_marker.exists() else "")
+
+    def test_malformed_higher_attempt_does_not_invalidate_latest_valid_blob_receipt(self) -> None:
+        committed = self.commit_delivery_change()
+        sha = committed["details"]["commit_sha"]
+        self.assertEqual(self.invoke("authorize-review")["status"], "PASS")
+        malformed_blob = self.write_blob('{"attempt":99,"issue":"wrong"}\n')
+        malformed_ref = self.authority_ref(sha, attempt=99)
+        self.git(self.target, "update-ref", malformed_ref, malformed_blob)
         pushed = self.invoke("push", review_authorized=False, review_attempt="1")
         self.assertEqual(pushed["status"], "PASS", pushed)
 
-    def test_ledger_rejects_unsafe_parent_permissions(self) -> None:
-        self.commit_delivery_change()
-        recorded = self.invoke("authorize-review")
-        parent = Path(recorded["details"]["review_authorization_path"]).parent
-        parent.chmod(0o770)
-        blocked = self.invoke("push", review_authorized=False)
-        self.assertEqual(blocked["status"], "BLOCKED")
-        self.assertIn("group/world", blocked["summary"])
-
-    def test_authorization_create_parent_rename_fails_and_cleans_orphan(self) -> None:
-        committed = self.commit_delivery_change()
-        details = committed["details"]
-        sha = committed["details"]["commit_sha"]
-        original = delivery.open_authorization_parent
-        moved = self.base / "renamed-ledger-parent"
-        filename = "attempt-1-{}.json".format(sha)
-
-        def rename_after_open(call_details, attempt, reviewed_sha, create):
-            descriptors, opened_filename, path = original(call_details, attempt, reviewed_sha, create)
-            path.parent.rename(moved)
-            path.parent.mkdir(mode=0o700)
-            return descriptors, opened_filename, path
-
-        delivery.open_authorization_parent = rename_after_open
-        try:
-            with self.assertRaises(delivery.DeliveryError) as raised:
-                delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
-        finally:
-            delivery.open_authorization_parent = original
-        failure = raised.exception
-        self.assertEqual(failure.status, "FAIL")
-        self.assertEqual(failure.changed_targets, [])
-        self.assertEqual(failure.details["review_authorization_reconciliation"]["cleanup"], "SUCCEEDED")
-        self.assertEqual(failure.details["review_authorization_reconciliation"]["original_fd"]["state"], "PRESENT")
-        self.assertEqual(failure.details["review_authorization_reconciliation"]["canonical_path"]["state"], "ABSENT")
-        self.assertFalse((moved / filename).exists())
-        self.assertFalse((Path(details["git_common_dir"]) / "dsh/review-authorizations/REQ-001/ISSUE-001-deliver-story" / filename).exists())
-
-    def test_authorization_idempotent_parent_rename_rejects_identical_canonical_copy(self) -> None:
-        committed = self.commit_delivery_change()
-        details = committed["details"]
-        sha = committed["details"]["commit_sha"]
-        recorded = delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
-        receipt = Path(recorded["details"]["review_authorization_path"])
-        serialized = receipt.read_bytes()
-        original = delivery.open_authorization_parent
-        moved = self.base / "renamed-existing-ledger-parent"
-
-        def rename_after_open(call_details, attempt, reviewed_sha, create):
-            descriptors, filename, path = original(call_details, attempt, reviewed_sha, create)
-            path.parent.rename(moved)
-            path.parent.mkdir(mode=0o700)
-            replacement = path.parent / filename
-            replacement.write_bytes(serialized)
-            replacement.chmod(0o600)
-            return descriptors, filename, path
-
-        delivery.open_authorization_parent = rename_after_open
-        try:
-            with self.assertRaises(delivery.DeliveryError) as raised:
-                delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
-        finally:
-            delivery.open_authorization_parent = original
-        failure = raised.exception
-        self.assertEqual(failure.status, "FAIL")
-        self.assertEqual(failure.changed_targets, [])
-        self.assertEqual(failure.details["review_authorization_reconciliation"]["cleanup"], "NOT_APPLICABLE")
-        self.assertEqual(failure.details["review_authorization_reconciliation"]["canonical_path"]["state"], "PRESENT")
-        self.assertNotEqual((moved / receipt.name).stat().st_ino, receipt.stat().st_ino)
-
-    def test_authorization_cleanup_failure_reports_actual_inode_not_canonical_path(self) -> None:
-        committed = self.commit_delivery_change()
-        details = committed["details"]
-        sha = committed["details"]["commit_sha"]
-        original_open = delivery.open_authorization_parent
-        original_unlink = delivery.os.unlink
-        moved = self.base / "renamed-cleanup-failure-parent"
-        filename = "attempt-1-{}.json".format(sha)
-
-        def rename_after_open(call_details, attempt, reviewed_sha, create):
-            descriptors, opened_filename, path = original_open(call_details, attempt, reviewed_sha, create)
-            path.parent.rename(moved)
-            path.parent.mkdir(mode=0o700)
-            return descriptors, opened_filename, path
-
-        def fail_unlink(*args, **kwargs):
-            raise PermissionError("deterministic cleanup failure")
-
-        delivery.open_authorization_parent = rename_after_open
-        delivery.os.unlink = fail_unlink
-        try:
-            with self.assertRaises(delivery.DeliveryError) as raised:
-                delivery.authorize_review_action(details, [], "independent-reviewer", sha, "1", ["race-proof"])
-        finally:
-            delivery.open_authorization_parent = original_open
-            delivery.os.unlink = original_unlink
-        failure = raised.exception
-        self.assertEqual(failure.status, "FAIL")
-        self.assertEqual(failure.details["review_authorization_reconciliation"]["cleanup"], "FAILED")
-        self.assertTrue((moved / filename).is_file())
-        self.assertEqual(len(failure.changed_targets), 1)
-        self.assertIn("dev=", failure.changed_targets[0])
-        self.assertIn("ino=", failure.changed_targets[0])
-        self.assertIn("namespace=unknown", failure.changed_targets[0])
-        self.assertNotIn(str(Path(details["git_common_dir"]) / "dsh"), failure.changed_targets[0])
-
-    def test_authorization_rejects_vacuous_fields_and_symlink_ledger_components(self) -> None:
+    def test_authorization_rejects_vacuous_fields_and_accepts_no_caller_path(self) -> None:
         self.commit_delivery_change()
         for reviewer, evidence_items in ((" ", ["review"]), ("reviewer", []), ("reviewer", [" "])):
             with self.subTest(reviewer=reviewer, evidence=evidence_items):
                 rejected = self.invoke("authorize-review", reviewer=reviewer, review_evidence=evidence_items)
                 self.assertEqual(rejected["status"], "BLOCKED")
-        gate_root = self.repo / ".git" / "dsh"
-        outside = self.base / "outside-ledger"
-        outside.mkdir()
-        gate_root.symlink_to(outside, target_is_directory=True)
-        rejected = self.invoke("authorize-review")
-        self.assertEqual(rejected["status"], "BLOCKED")
-        self.assertIn("symlink", rejected["summary"])
-
-    def test_authorization_accepts_no_caller_path_and_ids_cannot_traverse(self) -> None:
-        self.commit_delivery_change()
         supplied_path = self.invoke("authorize-review", extra=["--review-receipt", "../outside.json"])
         self.assertEqual(supplied_path["status"], "BLOCKED")
         self.assertEqual(supplied_path["error"]["location"], "input")
@@ -1185,7 +1190,10 @@ done
                 self.assertEqual(inspected["details"]["branch"], branch)
                 authorized = self.invoke("authorize-review", work_item=work_item, issue=issue)
                 self.assertEqual(authorized["status"], "PASS")
-                self.assertIn("/{}/{}/attempt-1-".format(work_item, issue), authorized["details"]["review_authorization_path"])
+                self.assertEqual(
+                    authorized["details"]["review_authorization_ref"],
+                    self.authority_ref(authorized["details"]["local_sha"], work_item=work_item, issue=issue),
+                )
 
     def test_legacy_work_item_accepts_eight_digit_issue_sequence(self) -> None:
         work_item = "REQ-123"
@@ -1223,7 +1231,11 @@ done
         self.assertEqual(committed["details"]["guard"]["tree"], committed["details"]["frozen_tree"])
         authorized = self.invoke("authorize-review", work_item=work_item, issue=issue, target_kind="workspace", service=None)
         self.assertEqual(authorized["status"], "PASS")
-        self.assertEqual(Path(authorized["details"]["review_authorization_path"]).parents[4], (self.workspace / ".git").resolve())
+        self.assertEqual(
+            authorized["details"]["review_authorization_ref"],
+            self.authority_ref(authorized["details"]["local_sha"], work_item=work_item, issue=issue),
+        )
+        self.assertEqual(self.git(target, "cat-file", "-t", authorized["details"]["review_authorization_blob"]).stdout.strip(), "blob")
 
     def test_workspace_commit_invokes_guard_before_ref_side_effect(self) -> None:
         work_item = "REQ-20260820-simplify-workflow"
