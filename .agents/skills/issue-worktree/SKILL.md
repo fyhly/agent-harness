@@ -116,8 +116,11 @@ details: 已解析的 Repo、Worktree、Branch、HEAD 与 clean 状态；不适�
 - 只读取显式 `target_kind` 映射的目标 Repo 与 Git 元数据；只创建或移除固定 Worktree、映射 Branch 和
   namespaced Base Binding Ref。Branch 与 Binding Ref 在一次 `git update-ref --stdin` 事务中创建。
 - `create` 从完整 Base SHA 创建，并把不可变完整 Work Item ID、完整 Issue ID、Branch、Target、Base Branch/SHA
-  一起写入 identity-bound Ref；`create`/`inspect`/identity-bound `cleanup` 均验证该身份和 ancestry，允许 Base
-  Branch 后续正常前进。
+  一起写入 identity-bound Ref；`create`/`inspect`/`cleanup`/`migrate-retired-binding` 均枚举同
+  Branch/Target/Base 的 active 与 retired 完整身份 refs，任何 foreign Work Item/Issue owner 都 `BLOCKED`，过渡迁移
+  不得创建第二身份；验证当前身份和原生 ancestry 后允许 Base Branch 正常前进。
+- 所有 Git 命令清除 `GIT_REPLACE_REF_BASE`，设置 `GIT_NO_REPLACE_OBJECTS=1` 并使用原生
+  `--no-replace-objects`；preflight 对任意 `refs/replace/**` 或非空 common-dir `info/grafts` 返回 `BLOCKED`。
 - 目标 Repo 必须是具有真实 `.git/` 目录的独立、干净 Git 基准 Worktree；不得是 linked worktree、
   Submodule 或符号链接。
 - `repos/`、`worktrees/`、Work Item 目录和目标路径解析后必须留在 Workspace 内；拒绝 `..`、

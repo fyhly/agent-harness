@@ -327,8 +327,8 @@ exit "$status"
             "create", work_item="REQ-005", issue="ISSUE-005-registration-conflict"
         )
         self.assertEqual(conflict["status"], "BLOCKED")
-        self.assertIn("其他 Worktree", conflict["error"]["cause"])
-        self.assertTrue(any("worktree list" in item["source"] for item in conflict["evidence"]))
+        self.assertEqual(conflict["error"]["location"], "identity_refs")
+        self.assertTrue(any("for-each-ref" in item["source"] for item in conflict["evidence"]))
         self.git(self.repo, "worktree", "remove", str(moved))
 
         work_item = "REQ-004"
@@ -347,10 +347,21 @@ exit "$status"
     def test_full_identity_prevents_cross_work_item_branch_inheritance(self) -> None:
         first = self.invoke("create", work_item="REQ-010", issue="ISSUE-010-shared-topic")
         self.assertEqual(first["status"], "PASS")
+        for action in ("create", "inspect", "cleanup", "migrate-retired-binding"):
+            with self.subTest(action=action):
+                foreign = self.invoke(action, work_item="REQ-011", issue="ISSUE-011-shared-topic")
+                self.assertEqual(foreign["status"], "BLOCKED")
+                self.assertEqual(foreign["error"]["location"], "identity_refs")
         self.assertEqual(self.invoke("cleanup", work_item="REQ-010", issue="ISSUE-010-shared-topic")["status"], "PASS")
-        second = self.invoke("create", work_item="REQ-011", issue="ISSUE-011-shared-topic")
-        self.assertEqual(second["status"], "BLOCKED")
-        self.assertIn("identity", second["error"]["cause"])
+
+    def test_nonempty_grafts_blocks_ancestry_checks(self) -> None:
+        created = self.invoke("create", work_item="REQ-012", issue="ISSUE-012-graft-guard")
+        self.assertEqual(created["status"], "PASS")
+        grafts = self.repo / ".git" / "info" / "grafts"
+        grafts.write_text("{} {}\n".format(created["details"]["head"], self.repo_base_sha), encoding="ascii")
+        blocked = self.invoke("inspect", work_item="REQ-012", issue="ISSUE-012-graft-guard")
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(blocked["error"]["location"], "git.replacement_state")
 
     def test_legacy_topic_requires_explicit_identity_migration(self) -> None:
         work_item = "REQ-020"
@@ -395,7 +406,7 @@ exit "$status"
         self.assertEqual(self.invoke("create", work_item="REQ-022", issue="ISSUE-022-mixed-retired")["status"], "BLOCKED")
         wrong = self.invoke("create", work_item="REQ-025", issue="ISSUE-025-mixed-retired")
         self.assertEqual(wrong["status"], "BLOCKED")
-        self.assertIn("retired marker", wrong["summary"])
+        self.assertEqual(wrong["error"]["location"], "identity_refs")
         migrated = self.invoke("migrate-retired-binding", work_item="REQ-022", issue="ISSUE-022-mixed-retired")
         self.assertEqual(migrated["status"], "BLOCKED")
         self.assertIn("唯一完整", migrated["summary"])

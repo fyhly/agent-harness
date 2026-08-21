@@ -32,13 +32,14 @@ def proof(source: str, reference: str, summary: str) -> Dict[str, str]:
 def git_env() -> Dict[str, str]:
     env = os.environ.copy()
     for name in list(env):
-        if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} or name.startswith("GIT_CONFIG"):
+        if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE"} or name.startswith("GIT_CONFIG"):
             env.pop(name, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return env
 
 def run_git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(cwd), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, env=git_env())
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(cwd), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, env=git_env())
 
 def binding_ref(repo: Path, work_item: str, issue: str, issue_branch: str, base_branch: str, target_kind: str, target_id: str) -> str:
     ref = "refs/dsh/issue-bases/{}/{}/{}/{}/{}/{}".format(work_item, issue, issue_branch, target_kind, target_id, base_branch)
@@ -91,6 +92,28 @@ def verify_context(repository_root: Path, worktree_root: Path, work_item: str, i
         raise GuardError("BLOCKED", "branch", "Base/Issue Branch 不是规范 Branch 名", "使用规范精确 Branch", proofs)
     if current.returncode or os.fsdecode(current.stdout.strip()) != issue_branch:
         raise GuardError("BLOCKED", "branch", "当前 Branch 与显式 Issue Branch 不一致", "切换到已绑定 Issue Branch", proofs)
+
+    replacements = run_git(repository_root, "for-each-ref", "--format=%(refname)", "refs/replace")
+    proofs.append(proof("git for-each-ref refs/replace", "exit={}".format(replacements.returncode), "拒绝 object replacement refs"))
+    grafts = common_path / "info" / "grafts"
+    if replacements.returncode or replacements.stdout.strip() or (grafts.is_file() and grafts.stat().st_size):
+        raise GuardError("BLOCKED", "git.replacement_state", "Repo 含 refs/replace、非空 info/grafts 或状态不可验证", "删除 replacement/graft 状态并以原生对象图重试", proofs)
+    suffix = "/{}/{}/{}/{}".format(issue_branch, target_kind, target_id, base_branch)
+    foreign = []
+    for namespace in ("refs/dsh/issue-bases", "refs/dsh/retired-topic-bindings/heads", "refs/dsh/retired-topic-bindings/bases"):
+        listed = run_git(repository_root, "for-each-ref", "--format=%(refname)", namespace)
+        proofs.append(proof("git for-each-ref {}".format(namespace), "exit={}".format(listed.returncode), "枚举同 Branch/Target/Base 的完整身份 refs"))
+        if listed.returncode:
+            raise GuardError("BLOCKED", "identity_refs", "无法枚举完整身份 refs", "修复 Git ref database 后重试", proofs)
+        prefix = namespace + "/"
+        for raw in listed.stdout.splitlines():
+            reference = os.fsdecode(raw)
+            if reference.endswith(suffix):
+                owner = reference[len(prefix):-len(suffix)].strip("/").split("/")
+                if len(owner) == 2 and owner != [work_item, issue]:
+                    foreign.append(reference)
+    if foreign:
+        raise GuardError("BLOCKED", "identity_refs", "同一 Branch/Target/Base 已属于其他 Work Item/Issue：{}".format(sorted(foreign)), "使用原 owner 或新的 Issue topic；禁止第二身份", proofs)
 
     base_commit = run_git(repository_root, "rev-parse", "--verify", "{}^{{commit}}".format(base_sha))
     base_ref = run_git(repository_root, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(base_branch))

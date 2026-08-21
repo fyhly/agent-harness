@@ -201,7 +201,7 @@ def run_git(
     isolated_transport: bool = False,
 ) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    git_context_environment = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
+    git_context_environment = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE"}
     isolated_environment = {
         "GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR",
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
@@ -212,8 +212,9 @@ def run_git(
         ):
             env.pop(name, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     temporary = None
-    command = ["git", "-C", str(cwd), *args]
+    command = ["git", "--no-replace-objects", "-C", str(cwd), *args]
     if isolated_transport:
         objects = run_git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "objects")
         object_format = run_git(cwd, "rev-parse", "--show-object-format")
@@ -246,7 +247,7 @@ def run_git(
             raise DeliveryError("BLOCKED", "git.transport.object-format", "无法用源 Repo object format 初始化隔离 bare Repo", "确认当前 Git 支持 --object-format={} 后重试".format(source_format))
         os.chmod(git_dir / "config", 0o600)
         env.update({"GIT_DIR": str(git_dir), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects.stdout.strip()})
-        command = ["git", *args]
+        command = ["git", "--no-replace-objects", *args]
     try:
         return subprocess.run(
             command,
@@ -255,7 +256,7 @@ def run_git(
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
-            errors="replace",
+            errors="strict",
             check=False,
             env=env,
             timeout=30,
@@ -293,6 +294,15 @@ def run_git(
     finally:
         if temporary is not None:
             temporary.cleanup()
+
+
+def run_git_bytes(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    for name in list(env):
+        if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE"} or name.startswith("GIT_CONFIG"):
+            env.pop(name, None)
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"})
+    return subprocess.run(["git", "--no-replace-objects", "-C", str(cwd), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, env=env, timeout=30)
 
 
 def inside(root: Path, candidate: Path) -> bool:
@@ -479,6 +489,42 @@ def worktree_status(target: Path) -> Tuple[Dict[str, object], List[Dict[str, str
     return state, proofs
 
 
+def reject_replace_and_grafts(repo: Path) -> List[Dict[str, str]]:
+    common = run_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    replacements = run_git(repo, "for-each-ref", "--format=%(refname)", "refs/replace")
+    proofs = [
+        evidence("命令输出", "git rev-parse --path-format=absolute --git-common-dir", command_reference(common), "解析 Git common-dir"),
+        evidence("命令输出", "git for-each-ref refs/replace", command_reference(replacements), "拒绝 object replacement refs"),
+    ]
+    if common.returncode or replacements.returncode:
+        raise DeliveryError("BLOCKED", "git.replacement_state", "无法验证 Git replace/graft 状态", "修复 Git 元数据后重试", proofs)
+    grafts = Path(common.stdout.strip()) / "info" / "grafts"
+    if replacements.stdout.strip() or (grafts.is_file() and grafts.stat().st_size):
+        raise DeliveryError("BLOCKED", "git.replacement_state", "Repo 含 refs/replace 或非空 info/grafts", "删除 replacement/graft 状态并以原生对象图重试", proofs)
+    return proofs
+
+
+def reject_foreign_identity_refs(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
+    suffix = "/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+    foreign = []
+    proofs = []
+    for namespace in ("refs/dsh/issue-bases", "refs/dsh/retired-topic-bindings/heads", "refs/dsh/retired-topic-bindings/bases"):
+        listed = run_git(repo, "for-each-ref", "--format=%(refname)", namespace)
+        proofs.append(evidence("命令输出", "git for-each-ref {}".format(namespace), command_reference(listed), "枚举同 Branch/Target/Base 的完整身份 refs"))
+        if listed.returncode:
+            raise DeliveryError("BLOCKED", "identity_refs", "无法枚举完整身份 refs", "修复 Git ref database 后重试", proofs)
+        prefix = namespace + "/"
+        for reference in listed.stdout.splitlines():
+            if not reference.endswith(suffix):
+                continue
+            owner = reference[len(prefix):-len(suffix)].strip("/").split("/")
+            if len(owner) == 2 and owner != [work_item, issue]:
+                foreign.append(reference)
+    if foreign:
+        raise DeliveryError("BLOCKED", "identity_refs", "同一 Branch/Target/Base 已属于其他 Work Item/Issue：{}".format(sorted(foreign)), "使用原 owner 或新的 Issue topic；禁止创建第二身份", proofs)
+    return proofs
+
+
 def validate_base_binding(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> List[Dict[str, str]]:
     branch_name = run_git(repo, "check-ref-format", "--branch", base_branch)
     base_ref = run_git(repo, "rev-parse", "--verify", "refs/heads/{}^{{commit}}".format(base_branch))
@@ -528,6 +574,8 @@ def validate_association(repo: Path, target: Path, work_item: str, issue: str, b
             "先通过 Issue Worktree Skill 创建精确目标",
         )
 
+    security_proofs = reject_replace_and_grafts(repo)
+    security_proofs.extend(reject_foreign_identity_refs(repo, work_item, issue, branch, base_branch, target_kind, target_id))
     repo_top = run_git(repo, "rev-parse", "--show-toplevel")
     baseline = run_git(repo, "status", "--porcelain", "--untracked-files=all")
     target_top = run_git(target, "rev-parse", "--show-toplevel")
@@ -535,7 +583,7 @@ def validate_association(repo: Path, target: Path, work_item: str, issue: str, b
     current_branch = run_git(target, "symbolic-ref", "--quiet", "--short", "HEAD")
     head = run_git(target, "rev-parse", "HEAD")
     records, records_proof = read_records(repo)
-    proofs = [
+    proofs = security_proofs + [
         evidence(
             "命令输出",
             "git -C {} rev-parse --show-toplevel".format(repo),
@@ -1119,7 +1167,7 @@ def authorization_payload(details: Dict[str, object], reviewer: str, attempt: in
     }
 
 
-def read_authorization_ref(target: Path, reference: str, details: Dict[str, object], missing_ok: bool = False) -> Optional[Tuple[str, Dict[str, object], str]]:
+def read_authorization_ref(target: Path, reference: str, details: Dict[str, object], missing_ok: bool = False) -> Optional[Tuple[str, Dict[str, object], bytes]]:
     symbolic = run_git(target, "symbolic-ref", "-q", reference)
     if symbolic.returncode == 0:
         raise DeliveryError("BLOCKED", "review_authorization", "authority ref 必须是 direct ref，不能是 symbolic ref", "修复或删除损坏 ref 后重新授权", details=details)
@@ -1136,7 +1184,7 @@ def read_authorization_ref(target: Path, reference: str, details: Dict[str, obje
     object_type = run_git(target, "cat-file", "-t", object_id)
     if object_type.returncode or object_type.stdout.strip() != "blob":
         raise DeliveryError("BLOCKED", "review_authorization", "authority ref 必须直接指向 Git blob", "修复或删除损坏 ref 后重新授权", details=details)
-    content = run_git(target, "cat-file", "blob", object_id)
+    content = run_git_bytes(target, "cat-file", "blob", object_id)
     confirmed = run_git(target, "rev-parse", "--verify", "--quiet", reference)
     confirmed_symbolic = run_git(target, "symbolic-ref", "-q", reference)
     if content.returncode:
@@ -1144,10 +1192,10 @@ def read_authorization_ref(target: Path, reference: str, details: Dict[str, obje
     if confirmed.returncode or confirmed.stdout.strip().lower() != object_id or confirmed_symbolic.returncode != 1:
         raise DeliveryError("BLOCKED", "review_authorization", "authority ref 在验证期间发生变化或不再是 direct ref", "保留现场并在并发写入停止后重试", details=details)
     try:
-        payload = json.loads(content.stdout)
-    except json.JSONDecodeError as exc:
-        raise DeliveryError("BLOCKED", "review_authorization", "authority blob 不是有效 JSON", "修复或删除损坏 ref 后重新授权", details=details) from exc
-    if not isinstance(payload, dict):
+        payload = json.loads(content.stdout.decode("utf-8", errors="strict"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise DeliveryError("BLOCKED", "review_authorization", "authority blob 不是严格 UTF-8 JSON", "修复或删除损坏 ref 后重新授权", details=details) from exc
+    if type(payload) is not dict:
         raise DeliveryError("BLOCKED", "review_authorization", "authority blob 必须是 JSON object", "修复或删除损坏 ref 后重新授权", details=details)
     return object_id, payload, content.stdout
 
@@ -1164,19 +1212,22 @@ def authorization_is_valid(payload: Dict[str, object], details: Dict[str, object
     }
     reviewer = payload.get("reviewer")
     evidence_items = payload.get("evidence")
+    string_fields = ("owner", "work_item", "issue", "verdict", "reviewed_sha", "reviewer")
     return (
         set(payload) == set(expected) | {"reviewer", "evidence"}
+        and type(payload.get("schema_version")) is int
+        and type(payload.get("attempt")) is int
+        and all(type(payload.get(key)) is str and bool(str(payload[key]).strip()) for key in string_fields)
         and all(payload.get(key) == value for key, value in expected.items())
-        and isinstance(reviewer, str)
-        and REVIEWER_RE.fullmatch(reviewer) is not None
-        and isinstance(evidence_items, list)
+        and REVIEWER_RE.fullmatch(str(reviewer)) is not None
+        and type(evidence_items) is list
         and bool(evidence_items)
-        and all(isinstance(item, str) and bool(item.strip()) for item in evidence_items)
+        and all(type(item) is str and bool(item.strip()) for item in evidence_items)
     )
 
 
-def valid_authorization_blob(payload: Dict[str, object], serialized: str, details: Dict[str, object], attempt: int, reviewed_sha: str) -> bool:
-    return authorization_is_valid(payload, details, attempt, reviewed_sha) and serialized == serialize_authorization(payload)
+def valid_authorization_blob(payload: Dict[str, object], serialized: bytes, details: Dict[str, object], attempt: int, reviewed_sha: str) -> bool:
+    return authorization_is_valid(payload, details, attempt, reviewed_sha) and serialized == serialize_authorization(payload).encode("utf-8")
 
 
 def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, str]], reviewer: Optional[str], reviewed_sha: Optional[str], attempt_value: Optional[str], evidence_items: Optional[List[str]]) -> Dict[str, object]:
@@ -1205,7 +1256,7 @@ def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, s
     if before is not None:
         existing_id, existing_payload, existing_serialized = before
         details.update({"review_authorization": existing_payload, "review_authorization_ref": reference, "review_authorization_blob": existing_id})
-        if existing_id == blob_id and existing_serialized == serialized and existing_payload == expected and valid_authorization_blob(existing_payload, existing_serialized, details, attempt, reviewed_sha):
+        if existing_id == blob_id and existing_serialized == serialized.encode("utf-8") and existing_payload == expected and valid_authorization_blob(existing_payload, existing_serialized, details, attempt, reviewed_sha):
             proofs.append(evidence("本地 Gate", reference, "blob={}; reviewed_sha={}; attempt={}".format(existing_id, reviewed_sha, attempt), "已存在 authority ref 精确指向 byte-equivalent canonical payload"))
             return result("PASS", "相同 Independent Review authority ref 已存在，幂等确认", proofs=proofs, details=details)
         raise DeliveryError("BLOCKED", "review_authorization", "同一 Work Item/Issue/attempt/SHA 的 authority ref 已存在且内容冲突", "保留现有 ref 并人工核对；不得覆盖", proofs, details=details)
@@ -1226,7 +1277,7 @@ def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, s
         raise DeliveryError("FAIL", "review_authorization", "authority ref CAS 未生效且后置回读仍缺失", "检查 Git ref transaction 失败原因后重试", proofs, details=details)
     observed_id, payload, observed_serialized = observed
     details.update({"review_authorization": payload, "review_authorization_ref": reference, "review_authorization_blob": observed_id})
-    if observed_id != blob_id or observed_serialized != serialized or payload != expected or not valid_authorization_blob(payload, observed_serialized, details, attempt, reviewed_sha):
+    if observed_id != blob_id or observed_serialized != serialized.encode("utf-8") or payload != expected or not valid_authorization_blob(payload, observed_serialized, details, attempt, reviewed_sha):
         raise DeliveryError("FAIL", "review_authorization", "authority ref CAS 失败或竞争者写入了冲突 payload", "保留 observed ref 并人工核对；不得覆盖", proofs, changed_targets=changed, details=details)
     proofs.append(evidence("本地 Gate", reference, "blob={}; reviewed_sha={}; attempt={}".format(observed_id, reviewed_sha, attempt), "后置回读验证 ref 直接指向 byte-equivalent canonical blob"))
     summary = "已原子记录并验证 local-only Git authority ref" if updated.returncode == 0 else "CAS 非零或超时后回读确认 authority ref 已精确生效"
@@ -1244,32 +1295,7 @@ def validate_review_authorization(details: Dict[str, object], attempt_value: Opt
     if not valid_authorization_blob(payload, serialized, details, attempt, local_sha):
         raise DeliveryError("BLOCKED", "review_authorization", "authority blob 的 canonical bytes、精确身份、Reviewer 或 Evidence 不匹配", "为当前 HEAD 与 attempt 记录有效 APPROVED authorization", proofs, details=details)
 
-    prefix = authorization_prefix(details)
-    listed = run_git(target, "for-each-ref", "--format=%(refname) %(objectname)", prefix)
-    if listed.returncode:
-        raise DeliveryError("BLOCKED", "review_authorization", "无法枚举当前 Issue 的 authority refs", "修复 Git ref database 后重试", proofs, details=details)
-    pattern = re.compile(r"^" + re.escape(prefix) + r"attempt-([1-9][0-9]*)/(" + SHA_RE.pattern[1:-1] + r")$")
-    valid_attempts = []
-    for line in listed.stdout.splitlines():
-        candidate_ref, separator, candidate_id = line.rpartition(" ")
-        match = pattern.fullmatch(candidate_ref)
-        if not separator or not match or match.group(2).lower() != local_sha or not SHA_RE.fullmatch(candidate_id):
-            continue
-        candidate_attempt = int(match.group(1))
-        try:
-            candidate = read_authorization_ref(target, candidate_ref, details)
-        except DeliveryError:
-            continue
-        assert candidate is not None
-        _, candidate_payload, candidate_serialized = candidate
-        if valid_authorization_blob(candidate_payload, candidate_serialized, details, candidate_attempt, local_sha):
-            valid_attempts.append(candidate_attempt)
-    if valid_attempts and attempt != max(valid_attempts):
-        raise DeliveryError("BLOCKED", "review_authorization", "当前 SHA 已有更新 Review attempt，旧 authorization 已失效", "使用最新 attempt 的 APPROVED authorization", proofs, details=details)
-    confirmed = read_authorization_ref(target, reference, details)
-    if confirmed != observed:
-        raise DeliveryError("BLOCKED", "review_authorization", "authority ref 在 latest-attempt 校验期间发生变化", "保留现场并在并发写入停止后重试", proofs, details=details)
-    proofs.append(evidence("本地 Gate", reference, "blob={}; reviewed_sha={}; attempt={}".format(blob_id, local_sha, attempt), "Remote access 前最终回读 exact direct ref 与 canonical Git blob"))
+    proofs.append(evidence("本地 Gate", reference, "blob={}; reviewed_sha={}; attempt={}".format(blob_id, local_sha, attempt), "Remote access 前消费显式选择的 exact direct ref 与 canonical Git blob；attempt 仅为审计选择器"))
     details.update({"review_authorization": payload, "review_authorization_ref": reference, "review_authorization_blob": blob_id})
 
 

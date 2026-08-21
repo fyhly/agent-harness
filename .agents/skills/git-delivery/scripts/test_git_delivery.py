@@ -378,6 +378,17 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return proc.stdout.strip()
 
+    def write_blob_bytes(self, serialized: bytes) -> str:
+        proc = subprocess.run(
+            ["git", "-C", str(self.target), "hash-object", "-w", "--stdin"],
+            input=serialized,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc.stdout.decode("ascii").strip()
+
     def test_real_commit_push_inspect_and_idempotent_repeat(self) -> None:
         committed = self.commit_delivery_change()
         self.assertEqual(committed["status"], "PASS")
@@ -460,9 +471,8 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(self.git(self.target, "rev-parse", reference).stdout.strip(), blob)
 
         self.assertEqual(self.invoke("authorize-review", review_attempt="2", review_evidence=["second-review"])["status"], "PASS")
-        stale_attempt = self.invoke("push", review_authorized=False, review_attempt="1")
-        self.assertEqual(stale_attempt["status"], "BLOCKED")
-        self.assertIn("更新 Review attempt", stale_attempt["summary"])
+        self.assertEqual(self.invoke("push", review_authorized=False, review_attempt="1")["status"], "PASS")
+        self.assertEqual(self.invoke("push", review_authorized=False, review_attempt="2")["status"], "PASS")
 
     def test_authorization_reconciles_nonzero_and_timeout_after_exact_cas(self) -> None:
         committed = self.commit_delivery_change()
@@ -516,35 +526,6 @@ exec "$REAL_GIT" "$@"
         self.assertEqual(self.git(self.target, "rev-parse", reference).stdout.strip(), competing_blob)
         self.assertEqual(raised.exception.changed_targets, ["{}@{}".format(reference, competing_blob)])
 
-    def test_push_gate_reconfirms_exact_ref_after_latest_attempt_scan(self) -> None:
-        committed = self.commit_delivery_change()
-        details = committed["details"]
-        sha = details["commit_sha"]
-        reference = self.authority_ref(sha)
-        self.assertEqual(self.invoke("authorize-review")["status"], "PASS")
-        replacement = delivery.authorization_payload(details, "replacement-reviewer", 1, sha, ["replacement-review"])
-        replacement_blob = self.write_blob(delivery.serialize_authorization(replacement))
-        original = delivery.read_authorization_ref
-        calls = 0
-
-        def replace_after_attempt_scan(target, candidate_ref, call_details, missing_ok=False):
-            nonlocal calls
-            observed = original(target, candidate_ref, call_details, missing_ok)
-            if candidate_ref == reference:
-                calls += 1
-                if calls == 2:
-                    self.git(self.target, "update-ref", reference, replacement_blob)
-            return observed
-
-        delivery.read_authorization_ref = replace_after_attempt_scan
-        try:
-            with self.assertRaises(delivery.DeliveryError) as raised:
-                delivery.validate_review_authorization(details, "1", [])
-        finally:
-            delivery.read_authorization_ref = original
-        self.assertEqual(raised.exception.status, "BLOCKED")
-        self.assertIn("发生变化", raised.exception.cause)
-
     def test_push_rejects_wrong_object_and_noncanonical_blob_before_remote(self) -> None:
         committed = self.commit_delivery_change()
         sha = committed["details"]["commit_sha"]
@@ -566,15 +547,24 @@ exec "$REAL_GIT" "$@"
         self.assertIn("canonical", malformed["summary"])
         self.assertFalse(remote_marker.exists(), remote_marker.read_text() if remote_marker.exists() else "")
 
-    def test_malformed_higher_attempt_does_not_invalidate_latest_valid_blob_receipt(self) -> None:
+    def test_authorization_rejects_malformed_utf8_and_nonexact_scalar_types(self) -> None:
         committed = self.commit_delivery_change()
         sha = committed["details"]["commit_sha"]
-        self.assertEqual(self.invoke("authorize-review")["status"], "PASS")
-        malformed_blob = self.write_blob('{"attempt":99,"issue":"wrong"}\n')
-        malformed_ref = self.authority_ref(sha, attempt=99)
-        self.git(self.target, "update-ref", malformed_ref, malformed_blob)
-        pushed = self.invoke("push", review_authorized=False, review_attempt="1")
-        self.assertEqual(pushed["status"], "PASS", pushed)
+        malformed_blob = self.write_blob_bytes(b'{"reviewer":"bad-\xff"}\n')
+        self.git(self.target, "update-ref", self.authority_ref(sha, attempt=3), malformed_blob)
+        malformed = self.invoke("push", review_authorized=False, review_attempt="3")
+        self.assertEqual(malformed["status"], "BLOCKED")
+        self.assertIn("UTF-8", malformed["summary"])
+
+        for attempt, field, value in ((4, "schema_version", True), (5, "attempt", 5.0)):
+            with self.subTest(field=field, value=value):
+                payload = delivery.authorization_payload(committed["details"], "independent-reviewer", attempt, sha, ["review-report"])
+                payload[field] = value
+                blob = self.write_blob(delivery.serialize_authorization(payload))
+                self.git(self.target, "update-ref", self.authority_ref(sha, attempt=attempt), blob)
+                rejected = self.invoke("push", review_authorized=False, review_attempt=str(attempt))
+                self.assertEqual(rejected["status"], "BLOCKED")
+                self.assertIn("canonical bytes", rejected["summary"])
 
     def test_authorization_rejects_vacuous_fields_and_accepts_no_caller_path(self) -> None:
         self.commit_delivery_change()
@@ -589,6 +579,16 @@ exec "$REAL_GIT" "$@"
             with self.subTest(work_item=work_item, issue=issue):
                 with self.assertRaises(delivery.DeliveryError):
                     delivery.validate_work_identifiers(work_item, issue)
+
+    def test_blob_replacement_is_blocked_even_with_custom_replace_namespace(self) -> None:
+        original = self.git(self.target, "rev-parse", "HEAD:value.txt").stdout.strip()
+        replacement = self.write_blob("VALUE = 999\n")
+        self.git(self.repo, "update-ref", "refs/replace/{}".format(original), replacement)
+        env = os.environ.copy()
+        env["GIT_REPLACE_REF_BASE"] = "refs/ignored-replacements/"
+        blocked = self.invoke("inspect", review_authorized=False, env=env)
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(blocked["error"]["location"], "git.replacement_state")
 
     def test_inspect_is_read_only_remote_preflight_without_review_authorization(self) -> None:
         before_refs = self.git(self.remote, "show-ref").stdout

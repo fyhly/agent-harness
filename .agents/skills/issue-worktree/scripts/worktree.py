@@ -104,16 +104,17 @@ def fail(exc: ContractError, proofs: Optional[List[Dict[str, str]]] = None) -> D
 def git_env() -> Dict[str, str]:
     env = os.environ.copy()
     for name in list(env):
-        if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} or name.startswith("GIT_CONFIG"):
+        if name in {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE"} or name.startswith("GIT_CONFIG"):
             env.pop(name, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
     return env
 
 
 def run_git(cwd: Path, *args: str, input_text: Optional[str] = None, reconcile_timeout: bool = False) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
-            ["git", "-C", str(cwd), *args],
+            ["git", "--no-replace-objects", "-C", str(cwd), *args],
             input=input_text,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -269,6 +270,42 @@ def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str, str
     return root, repo, target, branch, args.target_kind, target_id, args.base_branch, args.base_sha.lower()
 
 
+def reject_replace_and_grafts(repo: Path) -> List[Dict[str, str]]:
+    common = run_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    replacements = run_git(repo, "for-each-ref", "--format=%(refname)", "refs/replace")
+    proofs = [
+        evidence("命令输出", "git rev-parse --path-format=absolute --git-common-dir", command_reference(common), "解析 Git common-dir"),
+        evidence("命令输出", "git for-each-ref refs/replace", command_reference(replacements), "拒绝 object replacement refs"),
+    ]
+    if common.returncode or replacements.returncode:
+        raise ContractError("BLOCKED", "git.replacement_state", "无法验证 Git replace/graft 状态", "修复 Git 元数据后重试", proofs)
+    grafts = Path(common.stdout.strip()) / "info" / "grafts"
+    if replacements.stdout.strip() or (grafts.is_file() and grafts.stat().st_size):
+        raise ContractError("BLOCKED", "git.replacement_state", "Repo 含 refs/replace 或非空 info/grafts", "删除 replacement/graft 状态并以原生对象图重试", proofs)
+    return proofs
+
+
+def reject_foreign_identity_refs(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
+    suffix = "/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+    foreign = []
+    proofs = []
+    for namespace in ("refs/dsh/issue-bases", "refs/dsh/retired-topic-bindings/heads", "refs/dsh/retired-topic-bindings/bases"):
+        listed = run_git(repo, "for-each-ref", "--format=%(refname)", namespace)
+        proofs.append(evidence("命令输出", "git for-each-ref {}".format(namespace), command_reference(listed), "枚举同 Branch/Target/Base 的完整身份 refs"))
+        if listed.returncode:
+            raise ContractError("BLOCKED", "identity_refs", "无法枚举完整身份 refs", "修复 Git ref database 后重试", proofs)
+        prefix = namespace + "/"
+        for reference in listed.stdout.splitlines():
+            if not reference.endswith(suffix):
+                continue
+            owner = reference[len(prefix):-len(suffix)].strip("/").split("/")
+            if len(owner) == 2 and owner != [work_item, issue]:
+                foreign.append(reference)
+    if foreign:
+        raise ContractError("BLOCKED", "identity_refs", "同一 Branch/Target/Base 已属于其他 Work Item/Issue：{}".format(sorted(foreign)), "使用原 owner 或新的 Issue topic；禁止创建第二身份", proofs)
+    return proofs
+
+
 def validate_repo(repo: Path) -> List[Dict[str, str]]:
     if not repo.is_dir() or not (repo / ".git").is_dir() or (repo / ".git").is_symlink():
         raise ContractError(
@@ -302,7 +339,7 @@ def validate_repo(repo: Path) -> List[Dict[str, str]]:
             "先在 Repo 中提交、暂存到安全位置或撤销现有改动",
             [proof],
         )
-    return [proof]
+    return [proof] + reject_replace_and_grafts(repo)
 
 
 def validate_base(repo: Path, base_branch: str, base_sha: str, require_exact_head: bool) -> List[Dict[str, str]]:
@@ -669,6 +706,7 @@ def create(
     repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
 ) -> Dict[str, object]:
     proofs = validate_repo(repo)
+    proofs.extend(reject_foreign_identity_refs(repo, work_item, issue, branch, base_branch, target_kind, target_id))
     proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
     retirement_state, retirement_proofs = observe_retirement_state(repo, target, work_item, issue, branch, base_branch, target_kind, target_id)
     proofs.extend(retirement_proofs)
@@ -746,6 +784,7 @@ def inspect(
     repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
 ) -> Dict[str, object]:
     proofs = validate_repo(repo)
+    proofs.extend(reject_foreign_identity_refs(repo, work_item, issue, branch, base_branch, target_kind, target_id))
     proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
     try:
         details, target_proofs = inspect_target(repo, target, work_item, issue, branch, base_branch, base_sha, target_kind, target_id)
@@ -765,6 +804,7 @@ def migrate_retired_binding(
     repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
 ) -> Dict[str, object]:
     proofs = validate_repo(repo)
+    proofs.extend(reject_foreign_identity_refs(repo, work_item, issue, branch, base_branch, target_kind, target_id))
     proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
     state, state_proofs = observe_retirement_state(repo, target, work_item, issue, branch, base_branch, target_kind, target_id)
     state["branch"] = branch
@@ -816,6 +856,7 @@ def cleanup(
     repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str
 ) -> Dict[str, object]:
     proofs = validate_repo(repo)
+    proofs.extend(reject_foreign_identity_refs(repo, work_item, issue, branch, base_branch, target_kind, target_id))
     proofs.extend(validate_base(repo, base_branch, base_sha, require_exact_head=False))
     state, state_proofs = observe_retirement_state(repo, target, work_item, issue, branch, base_branch, target_kind, target_id)
     state["branch"] = branch

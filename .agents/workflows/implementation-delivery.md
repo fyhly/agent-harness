@@ -64,10 +64,10 @@ Coordinator 分派 Developer
 2. Reviewer 按 [Review](review.md) 返回 `APPROVED | CHANGES_REQUESTED | BLOCKED`，不直接修改变更。
 3. 只有当前 SHA `APPROVED` 后，Coordinator 才调用 Git Delivery `authorize-review`，提交安全非空 Reviewer
    identity、reviewed SHA、正整数 attempt 和非空 Evidence。Git Delivery 在已验证 Git common-dir 下按完整 Work
-   Item/Issue/attempt/SHA 推导 local-only ledger 路径，以 0600 create-if-absent immutable entry 记录 `APPROVED`；
-   不接受 caller-supplied path。只读 `inspect` 可先做 Remote preflight，但 `push` 必须在自身任何 Remote 读写前
-   读取并验证当前 SHA/attempt 的 derived entry，Developer 才能非 Force Push 同一 SHA。entry 至少保留到 Push
-   完成且默认 append-only；Issue Markdown 仅作非权威投影，不得授权 Push。随后创建或复用唯一 Draft PR，验证 local、remote 与 PR Head SHA 一致，并
+   Item/Issue/attempt/SHA 推导 local-only direct authority ref，把严格 canonical UTF-8 JSON 写为 Git blob，并以
+   create-if-absent CAS 绑定 ref；不接受 caller-supplied ref/path。只读 `inspect` 可先做 Remote preflight，但 `push`
+   必须在自身任何 Remote 读写前读取并验证显式 SHA/attempt 的 exact ref/blob，Developer 才能非 Force Push 同一 SHA。ref/blob 至少保留到 Push
+   完成且默认 append-only；attempt 仅为同一 SHA 上等价 `APPROVED` 记录的审计选择器，只有新 Commit/SHA 使旧授权失效；Issue Markdown 仅作非权威投影，不得授权 Push。随后创建或复用唯一 Draft PR，验证 local、remote 与 PR Head SHA 一致，并
    取得该 SHA 的 required CI Evidence。
 4. required CI `PASS` 后，Coordinator 按 [Testing](testing.md) 把同一 SHA 分派给独立 Tester 执行 Formal
    Testing。Review、CI、Formal Testing 全部对当前 SHA 有效且无阻塞项时，才输出 `READY_TO_MERGE`。
@@ -83,7 +83,8 @@ Developer Fix → Local Verify → Self Review → New Commit SHA
 → Independent Review → Push → Draft PR Head 校验 → required CI → Formal Testing
 ```
 
-旧 `attempt`、迟到 Handoff、旧 SHA 或旧 Digest 只能保留为历史 Evidence，不得推进当前 Gate。Review
+旧分派 `attempt`、迟到 Handoff、旧 SHA 或旧 Digest 只能保留为历史 Evidence，不得推进当前 Gate；同一 SHA
+上的多个 `APPROVED` Review attempt 则是等价审计记录。Review
 `CHANGES_REQUESTED`、CI/Test `FAIL` 返回 Developer；根因不明时进入 Troubleshooting。输入、范围或方案变化时
 停止并重新 Planning 或请求人工决定。
 

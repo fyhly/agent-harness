@@ -157,5 +157,17 @@ class MasterPathGuardTest(unittest.TestCase):
         self.git(self.repo, "update-ref", "refs/dsh/issue-bases/REQ-001/ISSUE-001-guard/{}/workspace/workspace/master".format(BRANCH), unrelated)
         self.assertEqual(self.invoke(base_sha=unrelated)["status"], "BLOCKED")
 
+    def test_tree_replacement_cannot_bypass_guard(self):
+        original_tree = self.tree()
+        forbidden = self.worktree / "work/requirements/REQ-20260820-hidden/requirement.md"
+        forbidden.parent.mkdir(parents=True)
+        forbidden.write_text("hidden\n", encoding="utf-8")
+        self.git(self.worktree, "add", "work")
+        replacement_tree = self.tree()
+        self.git(self.repo, "update-ref", "refs/replace/{}".format(original_tree), replacement_tree)
+        blocked = self.invoke(tree=original_tree)
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertEqual(blocked["error"]["location"], "git.replacement_state")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

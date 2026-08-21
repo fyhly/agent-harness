@@ -46,10 +46,10 @@
 - 顺序固定为：本地验证与 Self Review → 限定范围的本地 Commit SHA → 针对该 SHA 的 Independent Review
   → 非 Force Push → Draft PR → 当前 SHA 的 required CI → Formal Testing；
 - 只读 `inspect` 可在 Review 前执行 Remote preflight 且不得写本地配置或 Remote；当前 SHA Review `APPROVED`
-  后由 Coordinator 通过 Git Delivery 原子记录 derived Git common-dir local gate authorization。`push` 在触达任何
-  Remote 读写前必须机械消费当前完整 Work Item/Issue/SHA/attempt 的 0600 immutable entry（安全 Reviewer identity、
-  `APPROVED`、非空 Evidence）；路径不由调用方提供，Work Item Markdown 不是授权源，旧 unrestricted push 保持
-  `BLOCKED`。随后前后核对精确 Remote、Branch
+  后由 Coordinator 通过 Git Delivery 把 canonical Git blob 以 CAS 绑定到 derived Git common-dir direct authority
+  ref。`push` 在触达任何 Remote 读写前必须机械消费当前完整 Work Item/Issue/SHA/attempt 的 exact ref/blob（安全
+  Reviewer identity、`APPROVED`、非空 Evidence）；ref 不由调用方提供，Work Item Markdown 不是授权源，旧 unrestricted push 保持
+  `BLOCKED`。attempt 仅选择同一 SHA 的等价审计记录；只有新 Commit/SHA 使授权失效。随后前后核对精确 Remote、Branch
   和 SHA，禁止 Force Push、隐式 Fork、覆盖历史或向默认分支直接 Push；
 - PR 默认创建为 Draft，并关联精确 Issue、Head、Base 和 SHA；已有匹配 PR 时检查复用，不重复创建；
 - required CI 必须来自当前 PR Head SHA 的真实 Provider 结果；失败进入 Troubleshooting 修复循环，

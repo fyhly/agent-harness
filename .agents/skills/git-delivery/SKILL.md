@@ -138,11 +138,11 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
   `BLOCKED` 且不覆盖。新授权用 `hash-object -w` 写入 blob，再以 zero old object ID 的 `update-ref` compare-and-swap
   从不存在状态创建 direct authority ref。CAS 返回非零或超时后仍回读 exact ref、对象类型与 canonical bytes：只有
   observed ref 精确指向预期 blob 才调和为 `PASS`；缺失或竞争者内容冲突均如实失败并报告 observed ref。
-- `push`：在该动作触达任何 Remote 读取或写入前，仅从已验证身份、当前 HEAD 与 `--review-attempt` 推导上述
-  authority ref，确认它是 direct ref、直接指向 Git blob，并验证 canonical bytes 与全部精确字段。最大 attempt
-  只统计当前 Work Item/Issue/SHA namespace 中结构正确且内容有效的 canonical blob receipt；更高编号的 malformed
-  ref、非 blob 对象或无效 payload 被忽略，不使有效 receipt 失效。缺失、非 canonical、字段不匹配、旧 SHA/attempt
-  均 `BLOCKED`，且不进行 Remote access。校验是本地流程契约，不提供密码学保证。随后要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的
+- `push`：在该动作触达任何 Remote 读取或写入前，仅从已验证身份、当前 HEAD 与显式 `--review-attempt` 推导
+  exact authority ref，确认它是 direct ref、直接指向 Git blob，并以严格 UTF-8、raw canonical byte equality 和
+  精确 JSON scalar/container 类型验证全部字段；不枚举 authorization namespace。attempt 仅是同一 SHA 上等价
+  `APPROVED` 审计记录的选择器，不使同 SHA 的其他已批准 attempt 失效；只有新 Commit/SHA 使旧授权失效。
+  缺失、非 canonical、字段不匹配或旧 SHA 均 `BLOCKED`，且不进行 Remote access。校验是本地流程契约，不提供密码学保证。随后要求目标 Worktree clean，拒绝错误 Upstream、启用 Mirror 的
   Remote，以及无法确认或等于目标 Branch 的远端默认分支；preflight 只接受 local/file、scp-like/ssh、http、https transport，并按精确
   Issue Worktree 的原生 `git -C` 语义解析 local、relative 与 file URL，经 realpath 冻结 canonical Target。
   所有 literal Target transport 命令使用与源 Repo 相同、经 `rev-parse --show-object-format` 验证的 sha1/sha256
@@ -165,7 +165,9 @@ ID 不进入 Branch 名。`workspace` 因而使用同一 Commit 契约，不再�
 填写 `changed_targets`；后置状态不完整时不得盲目重试或声称未产生副作用。
 
 所有动作都先验证 canonical Repo 顶层、Worktree 顶层、common-dir、Branch、Worktree 登记关系、完整 Base
-SHA、namespaced Binding Ref 与 ancestry；不信任环境注入的 Git 路径或配置变量。
+SHA、namespaced Binding Ref 与 ancestry，并拒绝任何 `refs/replace/**`、非空 `info/grafts` 以及同
+Branch/Target/Base 的 foreign Work Item/Issue identity refs；所有 Git 命令清除 `GIT_REPLACE_REF_BASE`，同时使用
+`GIT_NO_REPLACE_OBJECTS=1` 和原生 `--no-replace-objects`，不信任环境注入的 Git 路径或配置变量。
 
 ## Local authority ref 生命周期与恢复
 
@@ -173,7 +175,8 @@ Git Delivery 独占 authority blob/ref 的创建与消费；Coordinator 只通�
 的字段。authority ref 至少保留到对应 local Push 完成，默认继续 append-only 保留供本机审计，不由 `push`、
 Worktree cleanup 或普通重试删除。`refs/dsh/review-authorizations/**` 是 local-only Git ref namespace，不进入
 Index/Commit Tree，也不依赖 Work Item 目录名；Issue Markdown 只能投影 Reviewer/verdict/SHA/attempt/Evidence，
-不是 Push 授权来源。新 SHA 或 attempt 推导新 ref，旧 ref 自然失效但继续保留。
+不是 Push 授权来源。新 SHA 推导的新 ref 使旧 SHA 授权失效；同 SHA 的多个 `APPROVED` attempt 是等价
+审计记录，`push --review-attempt` 只显式选择其中一条，所有 ref 均继续保留。
 
 若创建命令失败或 existing ref 冲突/损坏，先保留并核对 exact ref 与其 object；不得覆盖。只有人工确认来源后，
 才可删除冲突 ref，再用相同 Review Evidence 重新执行 `authorize-review`。Git common-dir 丢失、迁移到另一 clone，
