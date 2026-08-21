@@ -48,11 +48,13 @@
 
 每个 [Issue](../templates/issue.md) 必须小、独立、可测试、可审阅，并记录：
 
-- 父 Work Item、目标 Service 和边界；
-- 父 Work Item 内唯一的 `ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>` ID，且语义后缀在当前
-  Service 的 Branch 命名空间内唯一；
+- 父 Work Item、唯一 Target（Workspace 或 Service）和边界；
+- 新日期型 Requirement 使用父级内唯一的 `ISSUE-<YYYYMMDD>-<小写 kebab-case 业务含义>`；Bug、Incident、
+  Tech Debt、Maintenance 和旧 Requirement 保留 `ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>`；
+  两种格式的语义后缀都必须在当前 Target 的 Branch 命名空间内唯一；
+- 新日期型 Requirement Issue 只归属一个 Milestone，并与 Milestone 清单双向一致；
 - 验收标准与父级目标的对应关系；
-- 依赖关系，不要求同一 Service 只能有一个 Issue；
+- 依赖关系，不要求同一 Target 只能有一个 Issue；
 - 测试责任、风险和完成判据。
 
 ## Development 就绪条件

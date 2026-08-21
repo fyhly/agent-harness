@@ -31,8 +31,10 @@ preflight
 → ready-to-merge
 ```
 
-调用方必须先用 [Git Delivery](../git-delivery/SKILL.md) 完成并检查 Commit 与 Push。该 Skill 不执行
-`git commit`、`git push`、`gh pr merge`、`gh pr ready` 或任何部署动作。
+调用方必须先用 [Git Delivery](../git-delivery/SKILL.md) 创建并检查本地 Commit SHA，由独立 Reviewer
+对该 SHA `APPROVED`，再用 Git Delivery Push 同一 SHA。随后本 Skill 才创建/检查 PR 和 required CI；
+`review-status` 仅核验 Provider 上同一 SHA 的 Review Gate，不能替代 Push 前 Independent Review。该 Skill
+不执行 `git commit`、`git push`、`gh pr merge`、`gh pr ready` 或任何部署动作。
 
 ## 输入契约
 
@@ -110,6 +112,12 @@ inputs:
     source: Issue 与 Review Workflow
     validation: review-status 和 ready-to-merge 必需；必须是已确认 GitHub Login，且不在 implementation_identities 中
     sensitive: false
+  formal_testing_evidence:
+    type: evidence-reference
+    required: false
+    source: Testing Workflow
+    validation: ready-to-merge 必需；必须可追溯到独立 Tester 对 local_head_sha 同一精确 SHA 的 Formal Testing PASS，且测试范围、执行者、时间、命令或 Provider、退出状态和 Evidence 位置完整
+    sensitive: false
 ```
 
 缺少条件输入、目标不一致或无法证明关联时返回 `BLOCKED`，不得猜测 Repository、Branch、PR 或
@@ -176,10 +184,10 @@ headRefOid` 取快照。两个快照必须相同且等于 `local_head_sha`；读
 CI `FAIL` 必须交给 [Troubleshooting](../../workflows/troubleshooting.md)：
 
 ```text
-Evidence → Reproduce → Root Cause → Fix → Local Verify → Push → CI Again
+Evidence → Reproduce → Root Cause → Fix → Local Verify → Commit SHA → Independent Review → Push → CI Again
 ```
 
-Fix 完成本地验证后仍须通过 Git Delivery 产生新 Commit 再 Push。新 Push 后旧 SHA 的 CI Evidence
+Fix 完成本地验证后仍须通过 Git Delivery 产生新 Commit，并先完成该 SHA 的 Independent Review 再 Push。新 Push 后旧 SHA 的 CI Evidence
 立即失效，必须重新 `inspect-pr` 和 `required-ci-status`。
 
 ### `review-status`
@@ -216,7 +224,8 @@ GraphQL 权限不足、响应字段缺失、游标异常、Head 在读取期间�
 无法完整读取时返回 `BLOCKED`；禁止只读第一页、忽略未解决线程，或仅凭 `reviewDecision` 推断完整
 Review 状态。
 
-`CHANGES_REQUESTED` 返回 `FAIL` 并进入 Development → Tests → Commit → Push → CI → Re-review。
+`CHANGES_REQUESTED` 返回 `FAIL` 并进入 Development → Local Verify → Commit → Independent Review；
+批准新 SHA 后再 Push → CI → Formal Testing，并重新核验 Provider Review Gate。
 
 ## `READY_TO_MERGE` 门禁
 
@@ -226,10 +235,14 @@ Review 状态。
 - PR 为 `OPEN`，且与精确 Head/Base 和 Issue 关联；
 - 所有真实 required CI 为 `PASS`；
 - 独立 Review 为 `APPROVED`，且没有未解决阻塞项或过期证据；
-- Provider 状态为 `CONFIGURED`，上述动作结果各自为 `PASS`。
+- `formal_testing_evidence` 由 Testing Workflow 提供，并已核验为独立 Tester 对同一精确 SHA 的 Formal
+  Testing `PASS`；
+- Provider 状态为 `CONFIGURED`，上述 GitHub 动作结果各自为 `PASS`。
 
-满足时只输出工作区状态 `READY_TO_MERGE`；它不是 GitHub Merge、`gh pr ready`、自动合并或人工批准，
-也不授权执行这些动作。Merge 始终由人工明确决定；缺少任一条件时 Gate 为 `BLOCKED` 或 `FAIL`。
+本 Skill 可直接报告的只是 GitHub Provider、PR、CI 与 Review Evidence；它不能以这些 Evidence 单独授予
+`READY_TO_MERGE`。只有调用方提供的 Formal Testing Evidence 满足上述契约并通过本动作核验时，聚合检查才
+可输出工作区状态 `READY_TO_MERGE`。它不是 GitHub Merge、`gh pr ready`、自动合并或人工批准，也不授权执行
+这些动作。Merge 始终由人工明确决定；缺少任一条件时 Gate 为 `BLOCKED` 或 `FAIL`。
 
 ## 输出与 Evidence
 
@@ -240,16 +253,16 @@ status: PASS | FAIL | BLOCKED | NOT_CONFIGURED
 summary: 只描述本次已验证结果
 changed_targets: Draft PR URL 列表或空列表
 evidence:
-  - type: command-output | provider-result
-    source: gh 与 GitHub
+  - type: command-output | provider-result | testing-result
+    source: gh、GitHub 或 Testing Workflow
     timestamp: ISO-8601-with-timezone
-    reference: Repository、PR/Check/Review 标识或脱敏命令摘要
+    reference: Repository、PR/Check/Review 标识、Formal Testing Evidence 引用或脱敏命令摘要
     summary: 该证据对应的 Repository、Head SHA、动作与结果
 error: null 或包含 location、cause、fix 的对象
 next_action: 一个不绕过 Gate 的恢复或后续动作
 details:
   provider_status: CONFIGURED | NOT_CONFIGURED | BLOCKED
-  action_result: PASS | FAIL | BLOCKED
+  action_result: PASS | FAIL | BLOCKED | NOT_CONFIGURED
   repository: HOST/OWNER/REPO
   pull_request: number-or-url-or-null
   body_snapshot_sha256: sha256-or-null
@@ -260,6 +273,8 @@ details:
   review: approved | changes_requested | pending | unknown
   independent_reviewer: github-login-or-null
   review_commit_sha: full-sha-or-null
+  formal_testing: pass | fail | blocked | unknown
+  formal_testing_commit_sha: full-sha-or-null
   head_sha_before: full-sha-or-null
   head_sha_after: full-sha-or-null
   gate: READY_TO_MERGE | BLOCKED | null

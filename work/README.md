@@ -1,20 +1,29 @@
 # Work Item 模型
 
-`work/` 保存实际研发工作上下文。本文件是 Work Item 分类、身份、父子归属、状态和文档路由的
-正式来源（Source of Truth）；产物字段遵循 [`.agents/templates/`](../.agents/templates/README.md)，推进条件遵循
+`work/` 保存业务分支中的真实研发工作上下文。本文件是 Work Item 分类、通用身份、状态和子产物契约的
+正式来源；新日期型 Requirement 的特例以 [`requirements/README.md`](requirements/README.md) 为唯一正式来源。
+产物字段遵循 [`.agents/templates/`](../.agents/templates/README.md)，推进条件遵循
 [`.agents/policies/`](../.agents/policies/README.md)。模板不是实例，不能在 `.agents/` 中保存真实工作项。
+
+## 分支持久化边界
+
+- `master` 只跟踪通用 Agent Harness 规范，不跟踪任何真实 Work Item。
+- `feature/<business-id>` 业务分支跟踪该业务的 Work Item、Service 和 Runbook，并持续合入 `master` 的通用规范。
+- 不得把业务分支整体反向合回 `master`；向 `master` 交付通用规范时必须排除 `work/` 下的真实实例。
+- Git Delivery 的 integrated frozen-tree guard 保护以 `master` 为 Base 的 Workspace Commit，阻止真实
+  Work Item 实例进入 `master`；业务分支可正常跟踪本业务的 `work/` 实例，无需 `/work/*` ignore。
 
 ## 五类且仅五类
 
 每个 Work Item 必须且只能归入下表一类，不允许增加第六类或同时归入多类。
 
-| 类型 | 分类目录 | ID 前缀 | 主记录 | 适用目标 |
+| 类型 | 分类目录 | 新 ID | 主记录 | 适用目标 |
 | --- | --- | --- | --- | --- |
-| Requirement | [`requirements/`](requirements/README.md) | `REQ` | `requirement.md` | 新增或改变用户、业务能力 |
-| Bug | [`bugs/`](bugs/README.md) | `BUG` | `bug.md` | 已有行为偏离明确预期，且不是需要立即止血的线上事故 |
-| Incident | [`incidents/`](incidents/README.md) | `INC` | `incident.md` | 线上中断、降级或需要优先恢复稳定性的事故 |
-| Tech Debt | [`tech-debt/`](tech-debt/README.md) | `DEBT` | `tech-debt.md` | 保持约定外部行为时减少结构性成本或长期工程风险 |
-| Maintenance | [`maintenance/`](maintenance/README.md) | `MAINT` | `maintenance.md` | 依赖、Runtime、配置、证书或例行工程维护 |
+| Requirement | [`requirements/`](requirements/README.md) | `REQ-<YYYYMMDD>-<slug>` | `requirement.md` | 新增或改变用户、业务能力 |
+| Bug | [`bugs/`](bugs/README.md) | `BUG-<SEQUENCE>` | `bug.md` | 已有行为偏离明确预期，且不是需要立即止血的线上事故 |
+| Incident | [`incidents/`](incidents/README.md) | `INC-<SEQUENCE>` | `incident.md` | 线上中断、降级或需要优先恢复稳定性的事故 |
+| Tech Debt | [`tech-debt/`](tech-debt/README.md) | `DEBT-<SEQUENCE>` | `tech-debt.md` | 保持约定外部行为时减少结构性成本或长期工程风险 |
+| Maintenance | [`maintenance/`](maintenance/README.md) | `MAINT-<SEQUENCE>` | `maintenance.md` | 依赖、Runtime、配置、证书或例行工程维护 |
 
 分类依据是主要目标和当前影响，不是拟采用的技术方案。分类不清或会改变产品行为、范围或紧急处置时，
 按 [人工决策策略](../.agents/policies/human-decision.md) 返回 `ASK_HUMAN`，不得创建临时类型。
@@ -23,14 +32,19 @@
 
 ### Work Item
 
-- ID 格式为 `<PREFIX>-<SEQUENCE>`；`PREFIX` 只能取上表值，`SEQUENCE` 是至少三位十进制数字。
-- 目录名格式为 `<WORK-ITEM-ID>-<slug>`；`slug` 只能使用小写 ASCII 字母、数字和单连字符，且不能为空。
-- 规范路径固定为 `work/<type>/<WORK-ITEM-ID>-<slug>/`，目录所属分类必须与 ID 前缀及
-  `status.yaml.type` 一致。
-- Work Item ID 在工作区内唯一且创建后不可变；目录路径建立引用后不得因标题变化而重命名。
-- 不允许使用仅含标题、无 ID 的目录，也不允许同一 ID 对应多个目录。
+- 新 Requirement 使用 `REQ-<YYYYMMDD>-<slug>`，目录为 `work/requirements/<REQ-ID>/`；完整规则见
+  [`requirements/README.md`](requirements/README.md#身份与兼容性)。
+- Bug、Incident、Tech Debt 和 Maintenance 使用 `<PREFIX>-<SEQUENCE>` ID；`SEQUENCE` 是至少三位十进制
+  数字，目录为 `work/<type>/<WORK-ITEM-ID>-<slug>/`。
+- `slug` 只能使用小写 ASCII 字母、数字和单连字符，且不能为空。
+- Work Item ID 在工作区内唯一且创建后不可变；同一 ID 不得对应多个目录。
+- 旧 `REQ-<SEQUENCE>` 对象保留原 ID、`<REQ-ID>-<slug>/` 目录、`status.yaml` 和兼容结构；不迁移、
+  不重命名、不删除状态文件。新 Requirement 不得使用旧格式。
 
-### 子产物
+### 通用子产物契约
+
+以下契约适用于 Bug、Incident、Tech Debt、Maintenance 和旧 `REQ-<SEQUENCE>` 对象；新日期型 Requirement
+的 Milestone、Issue、Plan 和 Release 规则见分类 README。
 
 | 子产物 | ID / 文件规则 | 唯一性范围 |
 | --- | --- | --- |
@@ -39,51 +53,51 @@
 | Decision | `DEC-<SEQUENCE>`；记录在父级 `decisions.md` | 父 Work Item 内唯一 |
 | Release | `REL-<SEQUENCE>`；文件为 `release/<RELEASE-ID>.md` | 父 Work Item 内唯一 |
 
-子产物的规范身份由父 Work Item 路径和本地 ID 共同确定；`SEQUENCE` 同样是至少三位十进制数字，Issue
-的 `TOPIC` 是小写 kebab-case 业务含义，例如 `ISSUE-001-retry-sandbox-start`。序号与语义后缀在创建后
-均不可变；同一 Service 的语义后缀必须在该 Repository 的 Branch 命名空间内唯一。不得仅凭子 ID 跨
-Work Item 建立引用。
+`SEQUENCE` 是至少三位十进制数字，Issue 的 `TOPIC` 是小写 kebab-case 业务含义。子产物身份由父 Work Item
+路径和本地 ID 共同确定；序号与语义后缀创建后不可变，不得仅凭子 ID 跨 Work Item 建立引用。
 
-## 每类实例的必需结构
+## 创建结构
 
-创建 Work Item 时必须一次建立对应分类 README 定义的全部必需顶层文件和目录：
-
-- [Requirement 结构](requirements/README.md#必需结构)
-- [Bug 结构](bugs/README.md#必需结构)
-- [Incident 结构](incidents/README.md#必需结构)
-- [Tech Debt 结构](tech-debt/README.md#必需结构)
-- [Maintenance 结构](maintenance/README.md#必需结构)
-
-`issues/`、`plans/` 和 `release/` 即使暂时没有子记录也必须存在。目录树中的 `<...>.md` 表示子记录的
-合法位置，不要求在无真实内容时创建占位实例。除 Requirement 的 `plans/overview.md` 外，不创建无 ID
-的 Issue、Plan 或 Release 文件。
+- Bug、Incident、Tech Debt 和 Maintenance 创建时必须一次建立对应分类 README 定义的全部必需顶层文件
+  和目录，包括 `status.yaml` 以及空的 `issues/`、`plans/`、`release/`；带 ID 的子记录只在有真实内容时创建。
+- 旧 `REQ-<SEQUENCE>` 对象继续保留和读取其既有必需结构，不机械补全或迁移。
+- 仅新日期型 Requirement 渐进创建，只建立当前阶段需要且有真实内容的文件或目录；不得创建空子目录或
+  `status.yaml`，`release/` 只在有真实发布范围时创建。详见
+  [`requirements/README.md`](requirements/README.md#新日期型-requirement-的渐进创建)。
+- 没有真实请求与证据时，不创建真实、示例或占位 Work Item。
 
 ## 父子归属与对应关系
 
-Issue、Plan、Decision 和 Release 都是父 Work Item 的子产物，不是全局对象。
+### 通用契约
 
-1. Issue 必须位于父级 `issues/`，并在元数据中引用该父 Work Item；其父子归属按 `target_type` 区分：
-   - `service` Issue 只负责一个已确认 Service，元数据中的 `service` 必须填写该 Service；同一父级、同一
-     Service 可以拆多个 Issue。
-   - `workspace` Issue 面向 Workspace 本身，元数据中的 `service` 固定为 `NOT_APPLICABLE`，不绑定 Service，
-     也不创建 Service Worktree；其分支和工作树字段遵循 Workspace 级规则，不套用 Service 约束。
-2. Plan 只能对应一个同名 Issue：`issues/<ISSUE-ID>.md` 与 `plans/<ISSUE-ID>.md` 使用完全相同的
-   `<ISSUE-ID>`，Plan 必须反向引用同一 Issue 和父级。`plans/overview.md` 只记录依赖图和全局顺序，
-   不替代任何 Issue Plan。
-3. Decision 只写入父级 `decisions.md`，每条记录必须包含本地 Decision ID、状态、问题、证据、决定、
-   理由和影响；长期架构决定另写入 `docs/adr/`，并由此处链接，不复制 ADR 正文。
-4. Release 只写入父级 `release/<RELEASE-ID>.md`，必须引用父级和本次包含的 Issue；未发生发布时保持
-   `release/` 为空，不虚构发布记录。
-5. Issue 在 Planning 期间可以暂时把方案引用写为 `PENDING`；进入 Development Ready 前必须补齐唯一
-   同名 Plan。任何阶段都不允许出现无同名 Issue 的 Plan，也不允许用不同文件名建立模糊对应关系。
+五类 Work Item 的每个 Issue 必须且只能声明一个 Target：`workspace`，或 `service` 加一个已确认的
+`service-id`。禁止同时声明、遗漏 Target，或为 `workspace` 填写 `service-id`；Issue 的 Worktree、Branch、
+Commit、Push 与 Review 结果必须回指同一 Target。
 
-禁止创建顶层或全局 `issues/`、`plans/`、`release/`、`releases/` 集合，也禁止在有效父 Work Item
-之外保存孤立子产物。发现上述结构时，接入或一致性检查必须拒绝并返回 `FAIL`；缺少可确定父级的证据时
-返回 `BLOCKED`，不得猜测归属。
+Bug、Incident、Tech Debt、Maintenance 和旧 `REQ-<SEQUENCE>` 对象的 Issue、Plan、Decision 和 Release
+都是父 Work Item 的子产物，不是全局对象：
 
-## `status.yaml` 最小契约
+1. Issue 位于父级 `issues/`，并在元数据中引用父 Work Item。
+2. Plan 与同名 Issue 一一对应，必须反向引用同一 Issue 和父级。
+3. Decision 使用父级 `decisions.md` 中唯一的 `DEC-<SEQUENCE>`；长期架构决定另写入 `docs/adr/` 并链接。
+4. Release 使用父级 `release/<RELEASE-ID>.md`，必须引用父级和纳入范围的 Issue；没有真实发布记录时
+   必需 `release/` 目录保持为空。
+5. Issue 在 Planning 期间可以把方案引用写为 `PENDING`；进入 Development Ready 前必须补齐唯一同名 Plan。
 
-每个 Work Item 根目录必须包含一个 `status.yaml`，且至少包含以下字段：
+### 新日期型 Requirement 特例
+
+新日期型 Requirement 使用 `Requirement → Solution → Milestone → Issue → Plan`。Milestone 位于
+`milestones/`；Issue 和 Plan 保持 Requirement 根级集合，但必须通过双向引用逻辑归属于且只归属于一个
+Milestone。Plan 复用 Issue ID 并与 Issue 一一对应。Decision 和 Release 直接属于 Requirement。详细规则只在
+[`requirements/README.md`](requirements/README.md) 定义。
+
+任何类型都禁止在有效 Work Item 外创建顶层或全局 `milestones/`、`issues/`、`plans/`、`release/` 或
+`releases/` 集合。缺少可确定父级的证据时返回 `BLOCKED`，不得猜测归属。
+
+## `status.yaml` 通用契约
+
+本节适用于 Bug、Incident、Tech Debt、Maintenance 和旧 `REQ-<SEQUENCE>` 对象。每个对象根目录必须保留
+一个 `status.yaml`，且至少包含：
 
 ```yaml
 id: <WORK-ITEM-ID>
@@ -95,10 +109,11 @@ created_at: <YYYY-MM-DD>
 updated_at: <YYYY-MM-DD>
 ```
 
-字段规则：`id`、`type` 和目录必须相互一致；日期使用有效 ISO 8601 日历日期；`updated_at` 不得早于
-`created_at`。`status.yaml` 是当前生命周期状态的唯一正式来源，详细证据和历史留在对应
-Markdown 产物中，不在 YAML 中复制正文。类型主记录模板中的 ID、标题和状态必须与 `status.yaml`
-一致；这些 Markdown 元数据是可读镜像，不能覆盖 YAML 当前值。
+`id`、`type` 和目录必须一致；日期使用有效 ISO 8601 日历日期，`updated_at` 不得早于 `created_at`。
+`status.yaml` 是这些对象当前生命周期状态的唯一正式来源；Markdown 元数据只是可读镜像，不能覆盖 YAML。
+旧 Requirement 继续读取该文件，不得因新模型删除或改由 Markdown 取代。
+
+仅新日期型 Requirement 不创建 `status.yaml`，其每个对象的状态来自自身主 Markdown，详见分类 README。
 
 | 状态 | 含义与准入条件 |
 | --- | --- |
@@ -109,46 +124,25 @@ Markdown 产物中，不在 YAML 中复制正文。类型主记录模板中的 I
 | `DONE` | 分类 DoD、所有必需 Issue、跨 Issue 验证和文档一致性均有 `PASS` 证据 |
 | `CANCELLED` | 用户或有权负责人明确取消；原因、决定人和未执行事项已记录 |
 
-`PASS`、`FAIL`、`ASK_HUMAN`、`NOT_CONFIGURED`、`LOCAL_READY`、`RELEASED` 和 `ROLLED_BACK`
-是 Gate、Workflow、Issue 或 Release 结果，不是父 Work Item 的 `status` 值。外部能力
-`NOT_CONFIGURED` 时，依赖它的 Work Item 应保持 `BLOCKED`，不能写成 `DONE`。
+`PASS`、`FAIL`、`ASK_HUMAN`、`NOT_CONFIGURED`、`LOCAL_READY`、`RELEASED` 和 `ROLLED_BACK` 是 Gate、
+Workflow、Issue 或 Release 结果，不是父 Work Item 的 `status` 值。外部能力 `NOT_CONFIGURED` 时，依赖它的
+Work Item 保持 `BLOCKED`，不能写成 `DONE`。
 
-## Issue 与 Plan 状态及派生进度
-
-Issue 与 Plan 复用以下六值生命周期状态。本节是两类子产物状态语义和进度规则的唯一权威来源；父 Work Item 的
-`status.yaml` 仍只保存父级生命周期状态。
-
-| 值 | Issue 含义 | Plan 含义 |
-| --- | --- | --- |
-| `DRAFT` | 已从父级拆出，范围或验收标准仍在补充，同名 Plan 未就绪 | 方案正在编写，尚未通过 Development Ready |
-| `READY` | Development Ready 已有 `PASS` 证据，可进入实现 | 方案已覆盖技术、测试、迁移、回滚与完成判据 |
-| `IN_PROGRESS` | 正在实现或正在 Review 循环中 | 实现期间随偏差更新中 |
-| `BLOCKED` | 缺少输入、决定、权限、能力或上游 Issue 结果 | 缺少方案所需证据或依赖结论 |
-| `DONE` | 交付实现完成条件已满足 | 方案已被实现覆盖且无未决偏差 |
-| `CANCELLED` | 明确取消，理由与未执行事项已记录 | 对应 Issue 取消 |
-
-`LOCAL_READY`、`READY_TO_MERGE`、`PASS`、`FAIL`、`ASK_HUMAN` 和 `NOT_CONFIGURED` 是 Gate 或动作结果，不进入
-Issue/Plan 状态字段；它们继续记录在 Issue 的「执行引用」各字段中。`RELEASED` 和 `ROLLED_BACK` 是 Release 结果，
-也不进入 Issue/Plan 状态字段。
-
-总进度按父 Work Item 下 `issues/` 中的真实 Issue 实例机械派生：`DONE` Issue 数 / Issue 总数，并可同时按六种状态
-分类计数。当前 Issue 由对应的 `issues/<ISSUE-ID>.md` 及其同名 Plan 的正式状态确定；不在 `status.yaml` 中保存当前
-Issue 指针、总进度或重复状态。没有 Issue 时记录 Issue 总数为 `0`，不创建占位进度字段。
-
-## Work Item 内的正式来源（Source of Truth）
+## Work Item 内的正式来源
 
 | 信息 | 正式来源 |
 | --- | --- |
-| 分类、ID、当前生命周期状态 | `status.yaml`；分类定义以本文件和对应分类 README 为准 |
-| 目标、范围、非目标、验收标准和类型专属事实 | 类型主记录及该分类规定的分析、调查、缓解或复盘文件 |
-| Issue 边界、服务、验收标准和依赖 | `issues/<ISSUE-ID>.md` |
+| Bug、Incident、Tech Debt、Maintenance 和旧 Requirement 的身份与当前状态 | `status.yaml` |
+| 新日期型 Requirement 的身份、目标、范围和状态 | `requirement.md`；子对象状态来自各自主 Markdown |
+| Requirement 总体方案和确认状态 | 新模型为 `solution.md` |
+| 新 Requirement Milestone 范围、依赖、Issue 清单和状态 | `milestones/<MS-ID>/README.md` |
+| Issue 边界、归属、验收标准和依赖 | `issues/<ISSUE-ID>.md` |
 | Issue 的技术方案、测试、迁移、回滚与完成定义 | `plans/<ISSUE-ID>.md` |
 | Work Item 范围内决定 | `decisions.md`；长期架构决定以所链接 ADR 为准 |
 | 发布范围、Artifact、环境 Gate 和发布后证据 | `release/<RELEASE-ID>.md` |
 
-发现同一事实冲突时，先检查当前用户决定和正式来源；不能基于证据消解的冲突返回
-`ASK_HUMAN`，不得静默覆盖。未知事实写 `UNKNOWN`，未配置外部能力写 `NOT_CONFIGURED`，二者都
-不能解释为成功。
+发现同一事实冲突时，先检查当前用户决定和正式来源；不能基于证据消解时返回 `ASK_HUMAN`，不得静默覆盖。
+未知事实写 `UNKNOWN`，未配置外部能力写 `NOT_CONFIGURED`，二者都不能解释为成功。
 
 ## 文档路由
 
@@ -162,34 +156,20 @@ Issue 指针、总进度或重复状态。没有 Issue 时记录 Issue 总数为
 | 测试规范 | `docs/testing/` |
 | 部署与排障操作 | `docs/runbooks/` |
 | 跨事故长期知识 | `docs/postmortems/` |
-| 具体 Work Item 上下文与子产物 | `work/<type>/<WORK-ITEM-ID>-<slug>/` |
+| 具体 Work Item 上下文与子产物 | `work/<type>/<WORK-ITEM-ID>/` 或对应兼容目录 |
 | 单服务内部知识 | `repos/<service>/docs/` |
 
-优先更新已有正式来源，不创建重复正文。Incident 的完整复盘只保存在其
-`postmortem.md`；`docs/postmortems/` 只提炼可跨事故复用的长期知识。`.codex-handoff/` 是实施交接
-材料，不是项目正式文档写入目标。
-
-## 分支归属
-
-Work Item 实例进版本控制，但只在其工作分支上；`master` 的 `work/` 只保留五个分类目录与各自 `README.md`。
-权威正文见[架构 §3.1](../docs/architecture/agent-engineering-workspace.md)的「Work Item 记录的分支归属」。
-
-三条直接后果：
-
-1. 合入 `master` 的分支不得包含 `work/` 下的实例文件；分支若同时含协议改动与 Work Item 记录，必须拆分。
-2. 承载 Work Item 记录的工作分支不可在合并后删除——它是这些记录的唯一版本化位置。
-3. Issue 级开发分支的改动合入 `master` 后可以删除该分支，但记录所在的父分支必须保留。
+优先更新已有正式来源，不创建重复正文。Incident 的完整复盘只保存在其 `postmortem.md`；
+`docs/postmortems/` 只提炼可跨事故复用的长期知识。`.codex-handoff/` 不是项目正式文档写入目标。
 
 ## 一致性检查
 
 创建或修改 Work Item 后至少检查：
 
-1. 类型只有一个，目录、ID、主记录与 `status.yaml` 一致；
-2. 所有子产物都位于有效父级，引用能回到该父级；
-3. `plans/` 除 `overview.md` 外的每个文件都有同名 Issue，且所有 Development Ready Issue 都有唯一
-   同名 Plan；
-4. `DONE`、Release 或 Gate 结论都有当前证据，未知或未配置未被写成成功；
-5. 相关架构、系统知识、ADR、测试、运行手册和长期文档引用没有冲突或重复正文；
-6. 准备合入 `master` 的分支不含 `work/` 下的实例文件。
-
-没有真实请求与证据时，不创建真实、示例或占位 Work Item 目录。
+1. 类型唯一，ID、目录、父级引用和正式状态来源一致；
+2. Bug、Incident、Tech Debt、Maintenance 和旧 Requirement 保留有效 `status.yaml` 及分类必需结构；
+3. 仅新日期型 Requirement 不创建 `status.yaml` 和空子目录，并从对象 Markdown 读取状态；
+4. 新 Requirement 的每个 Issue 只属于一个 Milestone，Milestone 与 Issue 双向引用一致；
+5. 每个 Plan 都有同名 Issue，并引用相同父级；
+6. `DONE`、Release 或 Gate 结论有当前证据，未知或未配置未被写成成功；
+7. 旧对象未因新规范被迁移、重命名、删除状态文件或机械补全。

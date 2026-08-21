@@ -130,8 +130,9 @@ Requirement | Bug | Incident | Tech Debt | Maintenance
 
 具体事实按领域路由：
 
-- Work Item 的身份和生命周期以 `status.yaml` 为准；目标、范围、Issue、Plan、Decision 和 Release
-  分别以 [`work/README.md`](work/README.md) 指定的正式文件为准。
+- Work Item 的身份、生命周期、目标、范围和子产物以 [`work/README.md`](work/README.md) 及对应分类
+  README 指定的正式文件为准；新日期型 Requirement 从对象 Markdown 读取状态且不创建 `status.yaml`，
+  旧 Requirement 与其他四类继续读取既有 `status.yaml`。
 - 当前业务分支内的 Service ID 与 Repository 来源以 `docs/system/services.yaml` 为准；本地路径由 Service ID
   推导。其他系统事实
   以 `docs/system/`、真实 Service 代码/测试和可复现 Evidence 共同验证；发现冲突时停止依赖旧结论，更新

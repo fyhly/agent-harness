@@ -12,7 +12,8 @@ Release；Release 不是顶层对象。
 
 ## 输入
 
-- 位于 `work/<type>/<id>/release/`、使用 [Release 模板](../templates/release.md) 的记录；
+- 使用 [Release 模板](../templates/release.md) 且归属于父 Work Item 的记录；新日期型 Requirement 仅在真实
+  发布范围出现时创建 `release/<RELEASE-ID>.md`，其他四类与旧 Requirement 使用其既有分类路径；
 - 父 Work Item、Issue、Plan、Review、测试和 [Definition of Done](../policies/definition-of-done.md) Evidence；
 - 人工 Merge、合并后默认分支 Commit、Build Run 和不可变 Artifact Digest；
 - Provider preflight、逐环境部署/测试/可观测动作和 Environment Gate Evidence；

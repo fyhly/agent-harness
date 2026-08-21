@@ -23,15 +23,17 @@ Merge 或发布。
 
 ## 交付实现完成条件
 
-每个 Issue 在本地实现完成后还必须满足：
+每个 Issue 在本地实现完成后还必须按固定顺序满足：
 
-- 变更已按授权 Commit 和非 Force Push，本地 Commit SHA 与远端 Head SHA 一致；
-- Draft PR 或 MR 已关联精确 Issue、Repository、Head、Base 和当前 SHA；
+- 已创建非 amend 本地 Commit，独立 Reviewer 对该精确 SHA 给出 `APPROVED`；阻塞性意见已修复、重新测试、
+  Commit 和复审；
+- 该 SHA 已按授权非 Force Push，本地 Commit SHA 与远端 Head SHA 一致；
+- Draft PR 或 MR 已关联精确 Issue、Repository、Head、Base 和同一 SHA，且没有未解决阻塞项；
 - 当前 PR Head SHA 的全部 required CI 检查有真实 `PASS` 证据；
-- 独立 Reviewer 已对当前 SHA 完成审查；阻塞性意见已修复、重新测试、Push、CI 和复审；
-- PR Provider 证明 Review `APPROVED` 且没有未解决阻塞项；以上条件聚合为 `READY_TO_MERGE`；
-- Git、CI 或 Review Provider 未配置时按 [Provider 状态](provider-status.md) 保持 `BLOCKED`，不得以
-  `LOCAL_READY` 代替交付完成。
+- 独立 Tester 已按 [Testing](../workflows/testing.md) 对同一 SHA 完成 Formal Testing 并给出 `PASS`；
+- PR Provider 证明当前 PR、Head SHA、Review 与阻塞项状态；以上同一 SHA 的条件聚合为 `READY_TO_MERGE`；
+- Git、CI、Review 或 Testing 的必需 Provider/执行能力未配置时按 [Provider 状态](provider-status.md) 保持
+  `BLOCKED`，不得以 `LOCAL_READY` 代替交付完成。
 
 `READY_TO_MERGE` 只表示交付 Gate 满足，不是 Merge、自动合并或人工批准。Merge 始终需要人工明确
 决定，且本完成定义不授权 Agent 执行 Merge。

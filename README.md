@@ -24,12 +24,14 @@
 [Development Workflow](.agents/workflows/development.md) 以 Code + Tests、Troubleshooting 和开发者自审
 推进到 `LOCAL_READY`。
 
-[Git Delivery Skill](.agents/skills/git-delivery/SKILL.md) 完成本地 Commit 与安全 Push，
-[GitHub Delivery Skill](.agents/skills/github-delivery/SKILL.md) 定义 Draft PR、真实 required CI、独立
-Review 与 `READY_TO_MERGE` 门禁：
+[Git Delivery Skill](.agents/skills/git-delivery/SKILL.md) 从 guard 后冻结 Tree 创建本地 Commit，并在
+Independent Review `APPROVED` 后安全 Push；[GitHub Delivery Skill](.agents/skills/github-delivery/SKILL.md)
+只负责 Draft PR、真实 required CI/Review Evidence，[Testing Workflow](.agents/workflows/testing.md) 拥有 Formal
+Testing 的选择、执行、判定与 Evidence；GitHub Delivery 只消费该 Evidence 参与 `READY_TO_MERGE` 门禁：
 
 ```text
-LOCAL_READY → Commit → Push → Draft PR → required CI → Reviewer Loop → READY_TO_MERGE
+LOCAL_READY → Local Verify → Commit SHA → Independent Review
+→ Push → Draft PR → required CI → Formal Testing → READY_TO_MERGE
 ```
 
 `READY_TO_MERGE` 不是 Merge 授权；Merge 始终由人工明确决定。实际交付 Provider、required CI 与 Reviewer

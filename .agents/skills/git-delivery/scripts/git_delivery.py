@@ -11,14 +11,22 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import unquote, urlsplit
+
+from master_path_guard import GuardError, guard_tree
 
 
-WORK_ITEM_RE = re.compile(r"^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$")
-ISSUE_RE = re.compile(r"^ISSUE-[0-9]{3,}-[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+SLUG = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
+DATE_REQUIREMENT_RE = re.compile(r"^REQ-([0-9]{8})-(" + SLUG + r")$")
+LEGACY_WORK_ITEM_RE = re.compile(r"^(REQ|BUG|INC|DEBT|MAINT)-[0-9]{3,}$")
+DATE_ISSUE_RE = re.compile(r"^ISSUE-([0-9]{8})-(" + SLUG + r")$")
+LEGACY_ISSUE_RE = re.compile(r"^ISSUE-([0-9]{3,})-(" + SLUG + r")$")
 SERVICE_RE = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
 REMOTE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+REVIEWER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]{0,127}$")
+SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 BRANCH_TYPES = {
     "REQ": "feature",
     "BUG": "feature",
@@ -116,17 +124,72 @@ def command_reference(proc: subprocess.CompletedProcess, hide_output: bool = Fal
     return "exit={}; output={}".format(proc.returncode, output[:1000] or "<empty>")
 
 
-def remote_command_reference(proc: subprocess.CompletedProcess, remote_target: str) -> str:
-    reference = command_reference(proc)
-    for value in (remote_target, redact(remote_target)):
-        if value:
-            reference = reference.replace(value, "<remote-target>")
-    return "{}; target_fingerprint={}".format(reference, remote_target_fingerprint(remote_target))
+def canonical_remote_target(remote_target: str, cwd: Optional[Path] = None) -> str:
+    if not remote_target or any(ord(character) < 32 or ord(character) == 127 for character in remote_target):
+        raise DeliveryError("BLOCKED", "remote.target", "Remote Target 不是安全的单行地址", "配置无控制字符的唯一 Push Target")
+    try:
+        parsed = urlsplit(remote_target)
+        scheme = parsed.scheme.lower()
+        username, password, hostname, port_number = parsed.username, parsed.password, parsed.hostname, parsed.port
+    except ValueError as exc:
+        raise DeliveryError("BLOCKED", "remote.target", "Remote Target URL 结构无效", "配置可解析且不含凭据的唯一 Push Target") from exc
+    base = (cwd or Path.cwd()).resolve()
+    if scheme == "file":
+        if parsed.query or parsed.fragment or username is not None or password is not None or port_number is not None or hostname not in (None, "", "localhost"):
+            raise DeliveryError("BLOCKED", "remote.target", "file URL 含不支持的 authority、userinfo、query 或 fragment", "使用无附加成分的本地路径或 file URL")
+        path = Path(unquote(parsed.path)).expanduser()
+        return str((path if path.is_absolute() else base / path).resolve(strict=False))
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*::", remote_target):
+        raise DeliveryError("BLOCKED", "remote.target", "Git remote helper transport 不受支持", "仅使用本地/file、scp-like/ssh、http 或 https transport")
+    first_colon = remote_target.find(":")
+    first_slash = remote_target.find("/")
+    if "://" not in remote_target and first_colon >= 0 and (first_slash < 0 or first_colon < first_slash):
+        authority, path = remote_target.split(":", 1)
+        if authority.count("@") > 1:
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like Target 含额外 @", "使用唯一的 [user@]host:path")
+        identity, separator, host = authority.partition("@")
+        if not separator:
+            host, identity = identity, None
+        if not host or not path or (identity is not None and not identity):
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like Target 的 identity、host 或 path 为空", "使用明确的 [user@]host:path")
+        if host.startswith("-") or (identity is not None and identity.startswith("-")):
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like identity 或 host 不得以 - 开头", "使用非选项形式的 [user@]host:path")
+        if any(character in "/:@" or character.isspace() for character in host) or (
+            identity is not None and any(character in "/:@" or character.isspace() for character in identity)
+        ):
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like identity 或 host 结构不明确", "使用唯一且无空白的 [user@]host:path")
+        if identity is not None and "%" in identity:
+            raise DeliveryError("BLOCKED", "remote.target", "scp-like percent-encoded userinfo 可能包含凭据", "SSH/scp 仅允许未转义 username 且不得包含 password")
+        return "{}{}:{}".format("{}@".format(identity) if identity else "", host.lower(), path)
+    if scheme:
+        if scheme not in {"ssh", "http", "https"}:
+            raise DeliveryError("BLOCKED", "remote.target", "Remote Target transport 不受支持：{}".format(scheme), "仅使用本地/file、scp-like/ssh、http 或 https transport")
+        userinfo = parsed.netloc.rsplit("@", 1)[0] if "@" in parsed.netloc else None
+        if parsed.query or parsed.fragment:
+            raise DeliveryError("BLOCKED", "remote.target", "Remote URL query 或 fragment 无法证明不携带凭据", "移除 query、fragment 和 userinfo，改用独立 Credential Provider")
+        if password is not None or (userinfo is not None and "%" in userinfo) or (scheme in {"http", "https"} and username is not None):
+            raise DeliveryError("BLOCKED", "remote.target", "Remote userinfo 或 URL password 可能包含凭据", "HTTP(S) 移除 userinfo；SSH 仅允许未转义 username 且不得包含 password")
+        if not hostname:
+            raise DeliveryError("BLOCKED", "remote.target", "Remote URL 缺少 host", "配置具有明确 host 的受支持 Remote URL")
+        identity = "{}@".format(username) if username else ""
+        port = ":{}".format(port_number) if port_number is not None else ""
+        return "{}://{}{}{}{}".format(scheme, identity, hostname.lower(), port, parsed.path)
+    path = Path(remote_target).expanduser()
+    return str((path if path.is_absolute() else base / path).resolve(strict=False))
 
 
-def remote_target_fingerprint(remote_target: str) -> str:
-    normalized = re.sub(r"^[^/@\s]+@", "<identity>@", redact(remote_target))
-    return "sha256:{}".format(hashlib.sha256(normalized.encode("utf-8")).hexdigest())
+def remote_target_fingerprint(remote_target: str, cwd: Optional[Path] = None) -> str:
+    canonical = canonical_remote_target(remote_target, cwd)
+    return "sha256:{}".format(hashlib.sha256(canonical.encode("utf-8")).hexdigest())
+
+
+def remote_command_reference(proc: subprocess.CompletedProcess, remote_target: str, ref_count: int) -> str:
+    return "exit={}; status={}; ref_count={}; target_fingerprint={}".format(
+        proc.returncode,
+        "PASS" if proc.returncode == 0 else "FAIL",
+        ref_count,
+        remote_target_fingerprint(remote_target),
+    )
 
 
 def run_git(
@@ -135,16 +198,71 @@ def run_git(
     input_text: Optional[str] = None,
     remote_action: bool = False,
     reconcile_timeout: bool = False,
+    isolated_transport: bool = False,
 ) -> subprocess.CompletedProcess:
     env = os.environ.copy()
+    git_context_environment = {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE", "GIT_NAMESPACE", "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_OPTIONAL_LOCKS", "GIT_ATTR_NOSYSTEM", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+        "GIT_LITERAL_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    }
+    isolated_environment = {
+        "GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSH", "GIT_SSH_COMMAND", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    }
+    for name in list(env):
+        if name in git_context_environment or name.startswith("GIT_CONFIG") or (
+            isolated_transport and (name in isolated_environment or name.startswith(("GIT_SSL_", "GIT_HTTP_")))
+        ):
+            env.pop(name, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    temporary = None
+    command = ["git", "--no-replace-objects", "-c", "core.hooksPath={}".format(os.devnull), "-C", str(cwd), *args]
+    if isolated_transport:
+        objects = run_git(cwd, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+        object_format = run_git(cwd, "rev-parse", "--show-object-format")
+        source_format = object_format.stdout.strip()
+        if objects.returncode or not Path(objects.stdout.strip()).is_dir():
+            raise DeliveryError("FAIL", "git.transport", "无法解析当前 Repo object directory", "修复 Git object database 后重试")
+        if object_format.returncode or source_format not in {"sha1", "sha256"}:
+            raise DeliveryError("BLOCKED", "git.transport.object-format", "当前 Repo object format 未知或不受支持：{}".format(source_format or "UNKNOWN"), "使用 Git 支持的 sha1 或 sha256 Repo 后重试")
+        temporary = tempfile.TemporaryDirectory(prefix="git-delivery-transport-")
+        transport_root = Path(temporary.name)
+        git_dir = transport_root / "repo.git"
+        global_config = transport_root / "global.config"
+        descriptor = os.open(str(global_config), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(descriptor)
+        home = transport_root / "home"
+        xdg = transport_root / "xdg"
+        home.mkdir()
+        xdg.mkdir()
+        env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_SYSTEM": os.devnull, "GIT_CONFIG_GLOBAL": str(global_config), "HOME": str(home), "XDG_CONFIG_HOME": str(xdg)})
+        initialized = subprocess.run(
+            ["git", "-c", "core.hooksPath={}".format(os.devnull), "init", "--template=", "--bare", "--object-format={}".format(source_format), str(git_dir)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            env=env,
+            timeout=30,
+        )
+        if initialized.returncode or not (git_dir / "objects").is_dir():
+            raise DeliveryError("BLOCKED", "git.transport.object-format", "无法用源 Repo object format 初始化隔离 bare Repo", "确认当前 Git 支持 --object-format={} 后重试".format(source_format))
+        os.chmod(git_dir / "config", 0o600)
+        env.update({"GIT_DIR": str(git_dir), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects.stdout.strip()})
+        command = ["git", "--no-replace-objects", "-c", "core.hooksPath={}".format(os.devnull), *args]
     try:
         return subprocess.run(
-            ["git", "-C", str(cwd), *args],
+            command,
             input=input_text,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="strict",
             check=False,
             env=env,
             timeout=30,
@@ -158,7 +276,7 @@ def run_git(
             if isinstance(stderr, bytes):
                 stderr = stderr.decode(errors="replace")
             completed = subprocess.CompletedProcess(
-                ["git", "-C", str(cwd), *args],
+                command,
                 124,
                 stdout,
                 "{}\ntimeout=30s; Git 命令已终止，动作可能已产生副作用".format(stderr).strip(),
@@ -173,16 +291,64 @@ def run_git(
             [
                 evidence(
                     "命令输出",
-                    (
-                        "git -C {} <remote-command>".format(cwd)
-                        if remote_action
-                        else "git -C {} {}".format(cwd, " ".join(args))
-                    ),
+                    "git <isolated-remote-command>" if remote_action else "git -C {} {}".format(cwd, " ".join(args)),
                     "timeout=30s",
                     "Git 命令超时，未将未知结果标记为成功",
                 )
             ],
         ) from exc
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
+
+
+def run_git_bytes(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    unsafe = {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_REPLACE_REF_BASE", "GIT_NAMESPACE", "GIT_EXEC_PATH",
+        "GIT_TEMPLATE_DIR", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_OPTIONAL_LOCKS", "GIT_ATTR_NOSYSTEM", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS",
+        "GIT_LITERAL_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    }
+    for name in list(env):
+        if name in unsafe or name.startswith("GIT_CONFIG"):
+            env.pop(name, None)
+    env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1"})
+    return subprocess.run(["git", "--no-replace-objects", "-c", "core.hooksPath={}".format(os.devnull), "-C", str(cwd), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, env=env, timeout=30)
+
+
+def direct_ref_oid(cwd: Path, reference: str, object_type: str = "commit", missing_ok: bool = False) -> Optional[str]:
+    symbolic = run_git(cwd, "symbolic-ref", "--quiet", reference)
+    if symbolic.returncode == 0:
+        raise DeliveryError("BLOCKED", reference, "协议 Ref 必须是 direct ref，不能是 symbolic ref", "修复协议 Ref 后重试")
+    if symbolic.returncode != 1:
+        raise DeliveryError("BLOCKED", reference, "无法验证协议 Ref 类型", "修复 Git ref database 后重试")
+    listed = run_git(cwd, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "--count=2", reference)
+    rows = [row.split("\0") for row in listed.stdout.splitlines() if row]
+    if listed.returncode or any(len(row) != 3 for row in rows):
+        raise DeliveryError("BLOCKED", reference, "无法直接读取协议 Ref", "修复 Git ref database 后重试")
+    exact = [row for row in rows if row[0] == reference]
+    if not exact:
+        if missing_ok:
+            return None
+        raise DeliveryError("BLOCKED", reference, "协议 Ref 不存在", "恢复精确 direct ref 后重试")
+    if len(exact) != 1 or exact[0][2] or not SHA_RE.fullmatch(exact[0][1]):
+        raise DeliveryError("BLOCKED", reference, "协议 Ref 不是唯一有效 direct ref", "修复 Git ref database 后重试")
+    oid = exact[0][1].lower()
+    typed = run_git(cwd, "cat-file", "-t", oid)
+    if typed.returncode or typed.stdout.strip() != object_type:
+        raise DeliveryError("BLOCKED", reference, "协议 Ref 未直接指向 Git {}".format(object_type), "修复协议 Ref 后重试")
+    return oid
+
+
+def ensure_branch_fresh(target: Path, branch: str, expected_sha: str, details: Dict[str, object], proofs: List[Dict[str, str]], stage: str) -> None:
+    observed = direct_ref_oid(target, "refs/heads/{}".format(branch))
+    proofs.append(evidence("命令输出", "git for-each-ref + symbolic-ref refs/heads/<deterministic>", "stage={}; expected={}; observed={}".format(stage, expected_sha, observed), "直接回读确定性 Branch SHA"))
+    details["observed_branch_sha"] = observed
+    if observed != expected_sha:
+        details["branch_drift_stage"] = stage
+        raise DeliveryError("FAIL", branch, "确定性 Branch 在 Push 新鲜度检查期间漂移", "保留 captured SHA 与 observed Branch，先 reconciliation；不得声称保护恶意 direct Git mutation", proofs, details=details)
 
 
 def inside(root: Path, candidate: Path) -> bool:
@@ -247,54 +413,73 @@ def require_runtime() -> None:
         )
 
 
-def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str]:
+def valid_date(value: str, location: str) -> None:
+    try:
+        parsed = datetime.datetime.strptime(value, "%Y%m%d")
+    except ValueError as exc:
+        raise DeliveryError("BLOCKED", location, "日期不是有效 YYYYMMDD：{}".format(value), "提供真实日历日期") from exc
+    if parsed.strftime("%Y%m%d") != value:
+        raise DeliveryError("BLOCKED", location, "日期不是规范 YYYYMMDD：{}".format(value), "提供八位 YYYYMMDD")
+
+
+def validate_work_identifiers(work_item: str, issue: str) -> str:
+    dated_item = DATE_REQUIREMENT_RE.fullmatch(work_item)
+    legacy_item = LEGACY_WORK_ITEM_RE.fullmatch(work_item)
+    if dated_item:
+        valid_date(dated_item.group(1), "work_item")
+        dated_issue = DATE_ISSUE_RE.fullmatch(issue)
+        if not dated_issue:
+            raise DeliveryError("BLOCKED", "issue", "日期型 Requirement 只能搭配日期型 Issue", "使用 ISSUE-YYYYMMDD-slug")
+        valid_date(dated_issue.group(1), "issue")
+        return dated_issue.group(2)
+    if not legacy_item:
+        raise DeliveryError("BLOCKED", "work_item", "Work Item 不符合日期型 Requirement 或旧五类格式", "按 SKILL.md 提供 Work Item")
+    legacy_issue = LEGACY_ISSUE_RE.fullmatch(issue)
+    if not legacy_issue:
+        raise DeliveryError("BLOCKED", "issue", "旧 Work Item 只能搭配旧序号 Issue", "使用 ISSUE-<sequence>-slug")
+    return legacy_issue.group(2)
+
+
+def resolve_inputs(args: argparse.Namespace) -> Tuple[Path, Path, Path, str, str, str, str, str]:
     require_runtime()
-    validate_identifier(args.work_item, WORK_ITEM_RE, "work_item")
-    validate_identifier(args.issue, ISSUE_RE, "issue")
-    validate_identifier(args.service, SERVICE_RE, "service")
+    topic = validate_work_identifiers(args.work_item, args.issue)
     validate_identifier(args.remote, REMOTE_RE, "remote")
+    if not SHA_RE.fullmatch(args.base_sha):
+        raise DeliveryError("BLOCKED", "base_sha", "Base SHA 必须是完整 40/64 位十六进制", "提供完整 Base Commit SHA")
+    if args.target_kind == "workspace":
+        if args.service is not None:
+            raise DeliveryError("BLOCKED", "target", "workspace target 不接受 --service", "移除 --service 或改用 service target")
+        target_id = "workspace"
+    else:
+        if args.service is None:
+            raise DeliveryError("BLOCKED", "service", "service target 必须显式提供 --service", "提供真实 Service ID")
+        validate_identifier(args.service, SERVICE_RE, "service")
+        target_id = args.service
 
     raw_root = Path(args.workspace_root)
     if ".." in raw_root.parts:
-        raise DeliveryError(
-            "BLOCKED",
-            "workspace_root",
-            "workspace_root 不得包含 .. 路径段",
-            "传入规范化后的 Workspace 根路径",
-        )
+        raise DeliveryError("BLOCKED", "workspace_root", "workspace_root 不得包含 .. 路径段", "传入规范化后的 Workspace 根路径")
     root = raw_root.resolve()
     if not root.is_dir():
-        raise DeliveryError(
-            "BLOCKED",
-            "workspace_root",
-            "Workspace 根目录不存在：{}".format(root),
-            "传入现存 Workspace 根目录",
-        )
+        raise DeliveryError("BLOCKED", "workspace_root", "Workspace 根目录不存在：{}".format(root), "传入现存 Workspace 根目录")
 
     repos = root / "repos"
     worktrees = root / "worktrees"
     for path, location in ((repos, "repos"), (worktrees, "worktrees")):
         reject_symlink(path, location)
         if not path.is_dir():
-            raise DeliveryError(
-                "BLOCKED",
-                location,
-                "Workspace 缺少真实目录：{}".format(path),
-                "按架构基线创建 repos/ 与 worktrees/ 目录",
-            )
+            raise DeliveryError("BLOCKED", location, "Workspace 缺少真实目录：{}".format(path), "按架构基线创建 repos/ 与 worktrees/ 目录")
 
-    repo = repos / args.service
+    repo = root if args.target_kind == "workspace" else repos / target_id
     item_dir = worktrees / args.work_item
-    target = item_dir / "{}-{}".format(args.issue, args.service)
+    suffix = "service-workspace" if args.target_kind == "service" and target_id == "workspace" else target_id
+    target = item_dir / "{}-{}".format(args.issue, suffix)
     for path, location in ((repo, "repo_path"), (item_dir, "work_item_path"), (target, "worktree_path")):
         safe_path(root, path, location)
         reject_symlink(path, location)
 
-    branch = "{}/{}".format(
-        BRANCH_TYPES[args.work_item.split("-", 1)[0]],
-        args.issue.split("-", 2)[2],
-    )
-    return root, repo, target, branch
+    branch = "{}/{}".format(BRANCH_TYPES[args.work_item.split("-", 1)[0]], topic)
+    return root, repo, target, branch, args.target_kind, target_id, args.base_branch, args.base_sha.lower()
 
 
 def read_records(repo: Path) -> Tuple[List[Dict[str, str]], Dict[str, str]]:
@@ -350,7 +535,95 @@ def worktree_status(target: Path) -> Tuple[Dict[str, object], List[Dict[str, str
     return state, proofs
 
 
-def validate_association(repo: Path, target: Path, branch: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
+def reject_replace_and_grafts(repo: Path) -> List[Dict[str, str]]:
+    common = run_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    replacements = run_git(repo, "for-each-ref", "--format=%(refname)", "refs/replace")
+    proofs = [
+        evidence("命令输出", "git rev-parse --path-format=absolute --git-common-dir", command_reference(common), "解析 Git common-dir"),
+        evidence("命令输出", "git for-each-ref refs/replace", command_reference(replacements), "拒绝 object replacement refs"),
+    ]
+    if common.returncode or replacements.returncode:
+        raise DeliveryError("BLOCKED", "git.replacement_state", "无法验证 Git replace/graft 状态", "修复 Git 元数据后重试", proofs)
+    grafts = Path(common.stdout.strip()) / "info" / "grafts"
+    if replacements.stdout.strip() or (grafts.is_file() and grafts.stat().st_size):
+        raise DeliveryError("BLOCKED", "git.replacement_state", "Repo 含 refs/replace 或非空 info/grafts", "删除 replacement/graft 状态并以原生对象图重试", proofs)
+    return proofs
+
+
+def reject_foreign_identity_refs(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, target_kind: str, target_id: str) -> List[Dict[str, str]]:
+    suffix = "/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+    foreign, retired, symbolic = [], [], []
+    proofs = []
+    for namespace in ("refs/dsh/issue-bases", "refs/dsh/retired-topic-bindings/heads", "refs/dsh/retired-topic-bindings/bases"):
+        listed = run_git(repo, "for-each-ref", "--format=%(refname)%00%(symref)", namespace)
+        proofs.append(evidence("命令输出", "git for-each-ref {}".format(namespace), command_reference(listed), "枚举同 Branch/Target/Base 的 direct 协议 refs"))
+        if listed.returncode:
+            raise DeliveryError("BLOCKED", "identity_refs", "无法枚举完整身份 refs", "修复 Git ref database 后重试", proofs)
+        prefix = namespace + "/"
+        for row in listed.stdout.splitlines():
+            fields = row.split("\0")
+            if len(fields) != 2:
+                raise DeliveryError("BLOCKED", "identity_refs", "无法解析协议 refs", "修复 Git ref database 后重试", proofs)
+            reference, symref = fields
+            if not reference.endswith(suffix):
+                continue
+            if symref:
+                symbolic.append(reference)
+            owner_path = reference[len(prefix):-len(suffix)].strip("/")
+            owner = owner_path.split("/") if owner_path else []
+            if namespace.startswith("refs/dsh/retired-topic-bindings"):
+                if owner and (len(owner) != 2 or owner != [work_item, issue]):
+                    foreign.append(reference)
+                else:
+                    retired.append(reference)
+                continue
+            if not owner:  # Exact topic-only binding is handled by the legacy migration gate below.
+                continue
+            if len(owner) != 2 or owner != [work_item, issue]:
+                foreign.append(reference)
+    if symbolic:
+        raise DeliveryError("BLOCKED", "identity_refs", "协议 marker/binding 不能是 symbolic ref：{}".format(sorted(symbolic)), "修复为精确 direct refs；不得重定向协议操作", proofs)
+    if retired:
+        raise DeliveryError("BLOCKED", "retired_markers", "同一 Branch/Target/Base 存在 retired marker：{}".format(sorted(retired)), "仅 issue-worktree migrate-retired-binding 可消费 retired marker", proofs)
+    if foreign:
+        raise DeliveryError("BLOCKED", "identity_refs", "同一 Branch/Target/Base 已属于其他或无身份 owner：{}".format(sorted(foreign)), "使用原 owner 或新的 Issue topic；禁止创建第二身份", proofs)
+    return proofs
+
+
+def validate_base_binding(repo: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str, head: str) -> List[Dict[str, str]]:
+    branch_name = run_git(repo, "check-ref-format", "--branch", base_branch)
+    base_ref = direct_ref_oid(repo, "refs/heads/{}".format(base_branch))
+    base_commit = run_git(repo, "rev-parse", "--verify", "{}^{{commit}}".format(base_sha))
+    ref = "refs/dsh/issue-bases/{}/{}/{}/{}/{}/{}".format(work_item, issue, branch, target_kind, target_id, base_branch)
+    ref_name = run_git(repo, "check-ref-format", ref)
+    bound = direct_ref_oid(repo, ref, missing_ok=True)
+    ancestor = run_git(repo, "merge-base", "--is-ancestor", base_sha, head)
+    proofs = [
+        evidence("命令输出", "git check-ref-format --branch <base>", command_reference(branch_name), "验证 Base Branch 名"),
+        evidence("命令输出", "git for-each-ref + symbolic-ref refs/heads/<base>", "direct_oid={}".format(base_ref), "验证 direct Base Branch 存在"),
+        evidence("命令输出", "git rev-parse <base-sha>^{commit}", command_reference(base_commit), "验证完整 Base SHA"),
+        evidence("命令输出", "git for-each-ref + symbolic-ref <binding-ref>", "direct_oid={}".format(bound or "ABSENT"), "验证 direct Base/Target 绑定 Ref"),
+        evidence("命令输出", "git merge-base --is-ancestor <base-sha> <head>", command_reference(ancestor), "验证 Base SHA 是当前 HEAD 祖先"),
+    ]
+    if branch_name.returncode or branch_name.stdout.strip() != base_branch or ref_name.returncode:
+        raise DeliveryError("BLOCKED", "base_binding", "Base Branch 或绑定 Ref 不规范", "使用 Issue Worktree 记录的精确参数", proofs)
+    if base_commit.returncode or base_commit.stdout.strip().lower() != base_sha:
+        raise DeliveryError("BLOCKED", "base", "Base Branch/SHA 无法验证", "同步 Base Branch 并提供完整 Base SHA", proofs)
+    if bound is not None and bound != base_sha:
+        raise DeliveryError("BLOCKED", "binding", "完整 Work Item/Issue 身份绑定存在但 Base SHA 不匹配", "停止 Commit/Push handoff 并核对原始 identity-bound Evidence", proofs)
+    if bound is None:
+        legacy_ref = "refs/dsh/issue-bases/{}/{}/{}/{}".format(branch, target_kind, target_id, base_branch)
+        legacy = direct_ref_oid(repo, legacy_ref, missing_ok=True)
+        proofs.append(evidence("命令输出", "git for-each-ref + symbolic-ref <legacy-topic-binding-ref>", "direct_oid={}".format(legacy or "ABSENT"), "探测不可用于交付的旧 topic-only direct 绑定"))
+        if legacy is not None:
+            raise DeliveryError("BLOCKED", "binding", "旧 topic-only 绑定不能证明完整 Work Item/Issue 身份，禁止 Commit/Push handoff", "用 Issue Worktree cleanup 退休精确 clean registered Worktree，再 create 身份绑定", proofs)
+        raise DeliveryError("BLOCKED", "binding", "完整 Work Item/Issue/Base/Target 绑定缺失或不匹配", "先通过 Issue Worktree 创建并验证身份绑定目标", proofs)
+    if ancestor.returncode != 0:
+        raise DeliveryError("BLOCKED", "base", "绑定 Base SHA 不是当前 HEAD 祖先", "停止交付并从精确 Base 重建", proofs)
+    return proofs
+
+
+def validate_association(repo: Path, target: Path, work_item: str, issue: str, branch: str, base_branch: str, base_sha: str, target_kind: str, target_id: str) -> Tuple[Dict[str, object], List[Dict[str, str]]]:
     if not repo.is_dir() or not (repo / ".git").is_dir() or (repo / ".git").is_symlink():
         raise DeliveryError(
             "BLOCKED",
@@ -366,14 +639,16 @@ def validate_association(repo: Path, target: Path, branch: str) -> Tuple[Dict[st
             "先通过 Issue Worktree Skill 创建精确目标",
         )
 
+    security_proofs = reject_replace_and_grafts(repo)
+    security_proofs.extend(reject_foreign_identity_refs(repo, work_item, issue, branch, base_branch, target_kind, target_id))
     repo_top = run_git(repo, "rev-parse", "--show-toplevel")
     baseline = run_git(repo, "status", "--porcelain", "--untracked-files=all")
     target_top = run_git(target, "rev-parse", "--show-toplevel")
     common = run_git(target, "rev-parse", "--git-common-dir")
     current_branch = run_git(target, "symbolic-ref", "--quiet", "--short", "HEAD")
-    head = run_git(target, "rev-parse", "HEAD")
+    local_sha = direct_ref_oid(target, "refs/heads/{}".format(branch))
     records, records_proof = read_records(repo)
-    proofs = [
+    proofs = security_proofs + [
         evidence(
             "命令输出",
             "git -C {} rev-parse --show-toplevel".format(repo),
@@ -430,9 +705,7 @@ def validate_association(repo: Path, target: Path, branch: str) -> Tuple[Dict[st
             "恢复 Branch {} 后重试".format(branch),
             proofs,
         )
-    local_sha = head.stdout.strip()
-    if head.returncode or not SHA_RE.fullmatch(local_sha):
-        raise DeliveryError("BLOCKED", str(target), "无法读取有效 Worktree HEAD", "修复 Git 引用后重试", proofs)
+    proofs.append(evidence("命令输出", "git for-each-ref + symbolic-ref refs/heads/<deterministic>", "direct_oid={}".format(local_sha), "直接读取有效 Worktree Branch HEAD"))
     expected_ref = "refs/heads/{}".format(branch)
     record = next(
         (
@@ -444,6 +717,7 @@ def validate_association(repo: Path, target: Path, branch: str) -> Tuple[Dict[st
     )
     if record is None or record.get("branch") != expected_ref:
         raise DeliveryError("BLOCKED", str(target), "Git Worktree 登记关系不一致", "修复登记后重试", proofs)
+    proofs.extend(validate_base_binding(repo, work_item, issue, branch, base_branch, base_sha, target_kind, target_id, local_sha.lower()))
 
     status, status_proofs = worktree_status(target)
     proofs.extend(status_proofs)
@@ -451,6 +725,13 @@ def validate_association(repo: Path, target: Path, branch: str) -> Tuple[Dict[st
         "repo": str(repo),
         "worktree": str(target),
         "branch": branch,
+        "base_branch": base_branch,
+        "base_sha": base_sha,
+        "target_kind": target_kind,
+        "target_id": target_id,
+        "work_item": work_item,
+        "issue": issue,
+        "git_common_dir": str((repo / ".git").resolve()),
         "local_sha": local_sha,
         "upstream_sha": None,
         "remote_sha": None,
@@ -465,8 +746,10 @@ def require_remote(target: Path, remote: str, proofs: List[Dict[str, str]]) -> T
     proc = run_git(target, "remote", "get-url", "--push", "--all", remote)
     proof = evidence(
         "命令输出",
-        "git -C {} remote get-url --push --all {}".format(target, remote),
-        "{}; target_fingerprint=unavailable".format(command_reference(proc, hide_output=True)),
+        "git remote get-url --push --all <explicit>",
+        "exit={}; status={}; target_count={}; target_fingerprint=unavailable".format(
+            proc.returncode, "PASS" if proc.returncode == 0 else "FAIL", len(proc.stdout.splitlines())
+        ),
         "解析显式 Remote 的实际 Push Target；URL 已脱敏",
     )
     proofs.append(proof)
@@ -487,9 +770,14 @@ def require_remote(target: Path, remote: str, proofs: List[Dict[str, str]]) -> T
             "保留一个已确认的 Push URL 后重试，避免向多个目标写入",
             proofs,
         )
-    fingerprint = remote_target_fingerprint(targets[0])
-    proof["reference"] = "exit=0; output=<redacted>; target_fingerprint={}".format(fingerprint)
-    return targets[0], fingerprint
+    try:
+        frozen_target = canonical_remote_target(targets[0], target)
+        fingerprint = remote_target_fingerprint(frozen_target, target)
+    except DeliveryError as exc:
+        exc.proofs = proofs
+        raise
+    proof["reference"] = "exit=0; status=PASS; target_count=1; target_fingerprint={}".format(fingerprint)
+    return frozen_target, fingerprint
 
 
 def reject_mirror_remote(target: Path, remote: str, proofs: List[Dict[str, str]]) -> None:
@@ -526,12 +814,21 @@ def read_remote_default_branch(
     remote_target: str,
     proofs: List[Dict[str, str]],
 ) -> str:
-    proc = run_git(target, "ls-remote", "--symref", remote_target, "HEAD", remote_action=True)
+    proc = run_git(
+        target,
+        "ls-remote",
+        "--symref",
+        "--",
+        remote_target,
+        "HEAD",
+        remote_action=True,
+        isolated_transport=True,
+    )
     proofs.append(
         evidence(
             "外部能力结果",
-            "git -C {} ls-remote --symref <{}-push-target> HEAD".format(target, remote),
-            remote_command_reference(proc, remote_target),
+            "git ls-remote --symref <frozen-target> HEAD",
+            remote_command_reference(proc, remote_target, len(proc.stdout.splitlines())),
             "解析实际 Push Target 的远端默认分支",
         )
     )
@@ -594,20 +891,101 @@ def read_upstream(
         "sha": None,
     }
     if state["status"] == "MATCH":
-        tracking = run_git(target, "rev-parse", "--verify", "@{upstream}")
-        if tracking.returncode == 0 and SHA_RE.fullmatch(tracking.stdout.strip()):
-            state["sha"] = tracking.stdout.strip()
-        elif tracking.returncode not in (0, 128):
-            raise DeliveryError("FAIL", branch, "无法读取本地 Upstream 跟踪 Ref", "修复 Git 引用后重试", proofs)
+        tracking_ref = "refs/remotes/{}/{}".format(expected_remote, branch)
+        tracking = direct_ref_oid(target, tracking_ref, missing_ok=True)
+        state["sha"] = tracking
         proofs.append(
             evidence(
                 "命令输出",
-                "git -C {} rev-parse --verify @{{upstream}}".format(target),
-                command_reference(tracking),
-                "读取本地 Upstream SHA",
+                "git for-each-ref + symbolic-ref refs/remotes/<remote>/<deterministic>",
+                "direct_oid={}".format(tracking or "ABSENT"),
+                "直接读取本地 Upstream SHA",
             )
         )
     return state
+
+
+def ensure_upstream_after_url_push(
+    target: Path,
+    branch: str,
+    remote: str,
+    local_sha: str,
+    upstream_before: Dict[str, object],
+    proofs: List[Dict[str, str]],
+) -> Tuple[Dict[str, object], List[str]]:
+    changed: List[str] = []
+    tracking_ref = "refs/remotes/{}/{}".format(remote, branch)
+    previous_tracking_sha = direct_ref_oid(target, tracking_ref, missing_ok=True)
+    if previous_tracking_sha != local_sha:
+        updated = run_git(
+            target,
+            "update-ref",
+            "--no-deref",
+            tracking_ref,
+            local_sha,
+            previous_tracking_sha or ("0" * len(local_sha)),
+            reconcile_timeout=True,
+        )
+        observed_tracking_sha = direct_ref_oid(target, tracking_ref, missing_ok=True)
+        proofs.append(
+            evidence(
+                "命令输出",
+                "git update-ref refs/remotes/<remote>/<deterministic> <verified-remote-sha> <old>",
+                "exit={}; observed={}".format(updated.returncode, observed_tracking_sha or "ABSENT"),
+                "以 compare-and-swap 同步并回读 Frozen Target 的本地 Remote Tracking Ref",
+            )
+        )
+        if observed_tracking_sha != previous_tracking_sha:
+            changed.append("{}@{}".format(tracking_ref, observed_tracking_sha or "ABSENT"))
+        if updated.returncode or observed_tracking_sha != local_sha:
+            raise DeliveryError(
+                "FAIL",
+                tracking_ref,
+                "Push 已成功，但本地 Remote Tracking Ref 更新失败、超时或回读不一致",
+                "保留远端 SHA，依据回读状态修复本地 Tracking Ref；不得盲目重试 Push",
+                proofs,
+                changed_targets=changed,
+            )
+
+    if upstream_before["status"] == "UNSET":
+        configured = run_git(
+            target,
+            "branch",
+            "--set-upstream-to={}/{}".format(remote, branch),
+            branch,
+            reconcile_timeout=True,
+        )
+        proofs.append(
+            evidence(
+                "命令输出",
+                "git branch --set-upstream-to=<remote>/<deterministic> <deterministic>",
+                "exit={}; output=<redacted>".format(configured.returncode),
+                "URL Push 成功后配置原 Remote Tracking Branch；未写入 Push Target URL",
+            )
+        )
+    else:
+        configured = subprocess.CompletedProcess([], 0, "", "")
+
+    upstream_after = read_upstream(target, branch, remote, proofs)
+    if upstream_after != upstream_before:
+        changed.append(
+            "branch.{}.upstream={}/{}@{}".format(
+                branch,
+                upstream_after.get("remote") or "UNSET",
+                upstream_after.get("branch") or "UNSET",
+                upstream_after.get("sha") or "ABSENT",
+            )
+        )
+    if configured.returncode or upstream_after["status"] != "MATCH" or upstream_after["sha"] != local_sha:
+        raise DeliveryError(
+            "FAIL",
+            branch,
+            "Push 已成功，但本地 Branch Upstream 配置失败、超时或回读不一致",
+            "保留远端 SHA 与本地状态，修复 Upstream 后先 inspect；不得盲目重试 Push",
+            proofs,
+            changed_targets=changed,
+        )
+    return upstream_after, changed
 
 
 def read_remote_refs(
@@ -617,12 +995,20 @@ def read_remote_refs(
     proofs: List[Dict[str, str]],
     failure_status: str = "BLOCKED",
 ) -> Dict[str, str]:
-    proc = run_git(target, "ls-remote", "--refs", remote_target, remote_action=True)
+    proc = run_git(
+        target,
+        "ls-remote",
+        "--refs",
+        "--",
+        remote_target,
+        remote_action=True,
+        isolated_transport=True,
+    )
     proofs.append(
         evidence(
             "外部能力结果",
-            "git -C {} ls-remote --refs <{}-push-target>".format(target, remote),
-            remote_command_reference(proc, remote_target),
+            "git ls-remote --refs <frozen-target>",
+            remote_command_reference(proc, remote_target, len(proc.stdout.splitlines())),
             "读取实际 Push Target 的真实 Ref 快照，排除符号 HEAD 与 peeled 伪 Ref",
         )
     )
@@ -740,192 +1126,229 @@ def inspect_action(target: Path, branch: str, remote: str, details: Dict[str, ob
     )
 
 
-def commit_action(
-    target: Path,
-    branch: str,
-    message: Optional[str],
-    details: Dict[str, object],
-    proofs: List[Dict[str, str]],
-) -> Dict[str, object]:
+def commit_action(target: Path, branch: str, message: Optional[str], details: Dict[str, object], proofs: List[Dict[str, str]]) -> Dict[str, object]:
     if message is None or not message.strip() or "\x00" in message:
-        raise DeliveryError(
-            "BLOCKED",
-            "message",
-            "commit 需要调用方提供非空且不含 NUL 的 Message",
-            "通过 --message 提供明确 Commit Message",
-            proofs,
-            details=details,
-        )
+        raise DeliveryError("BLOCKED", "message", "commit 需要非空且不含 NUL 的 Message", "通过 --message 提供明确 Commit Message", proofs, details=details)
     reject_active_git_operation(target, proofs)
     status = details["worktree_status"]
     if status["unmerged"]:
         raise DeliveryError("BLOCKED", str(target), "Index 存在未解决冲突", "先解决冲突并显式 staged", proofs, details=details)
     if status["unstaged"] or status["untracked"]:
-        raise DeliveryError(
-            "BLOCKED",
-            str(target),
-            "存在 unstaged 或 untracked 变更，拒绝部分不透明提交",
-            "明确处理全部变更并只保留本次 staged 内容",
-            proofs,
-            details=details,
-        )
+        raise DeliveryError("BLOCKED", str(target), "存在 unstaged 或 untracked 变更，拒绝不透明提交", "明确处理全部变更并只保留本次 staged 内容", proofs, details=details)
     if not status["staged"]:
         raise DeliveryError("BLOCKED", str(target), "Index 为空，拒绝创建空 Commit", "先显式 staged 本次变更", proofs, details=details)
 
     index_tree = run_git(target, "write-tree")
-    expected_tree = index_tree.stdout.strip()
-    proofs.append(
-        evidence(
-            "命令输出",
-            "git -C {} write-tree".format(target),
-            command_reference(index_tree),
-            "冻结调用前已 staged 的 Index Tree",
-        )
-    )
+    expected_tree = index_tree.stdout.strip().lower()
+    proofs.append(evidence("命令输出", "git -C {} write-tree".format(target), command_reference(index_tree), "冻结调用前 staged Index Tree"))
     if index_tree.returncode or not SHA_RE.fullmatch(expected_tree):
         raise DeliveryError("FAIL", str(target), "无法冻结 staged Index Tree", "修复 Index 后重试", proofs, details=details)
+    details["frozen_tree"] = expected_tree
+
+    try:
+        guarded = guard_tree(Path(str(details["repo"])), target, str(details["work_item"]), str(details["issue"]), str(details["target_kind"]), str(details["target_id"]), branch, str(details["base_branch"]), str(details["base_sha"]), expected_tree)
+    except GuardError as exc:
+        raise DeliveryError(exc.status, exc.location, exc.cause, exc.fix, proofs + exc.evidence, details=details) from exc
+    proofs.extend(guarded["evidence"])
+    details["guard"] = guarded["details"]
 
     previous_sha = str(details["local_sha"])
-    proc = run_git(
-        target,
-        "commit",
-        "--file",
-        "-",
-        input_text=message.rstrip() + "\n",
-        reconcile_timeout=True,
-    )
-    proofs.append(
-        evidence(
-            "命令输出",
-            "git -C {} commit --file -".format(target),
-            (
-                "exit=124; timeout=30s; output=<redacted>"
-                if getattr(proc, "timed_out", False)
-                else command_reference(proc, hide_output=True)
-            ),
-            "仅提交调用前已 staged 的 Index；Message 未写入 Evidence",
-        )
-    )
-    if proc.returncode:
-        observed_head = run_git(target, "rev-parse", "HEAD")
-        observed_sha = observed_head.stdout.strip()
-        proofs.append(
-            evidence(
-                "命令输出",
-                "git -C {} rev-parse HEAD".format(target),
-                command_reference(observed_head),
-                "Commit 返回失败后回读实际 HEAD",
-            )
-        )
-        changed = []
-        if observed_head.returncode == 0 and SHA_RE.fullmatch(observed_sha):
-            details["local_sha"] = observed_sha
-            if observed_sha != previous_sha:
-                details["commit_sha"] = observed_sha
-                changed.append("refs/heads/{}@{}".format(branch, observed_sha))
-        try:
-            observed_status, observed_proofs = worktree_status(target)
-            proofs.extend(observed_proofs)
-            details["worktree_status"] = observed_status
-        except DeliveryError as observation_error:
-            proofs.extend(observation_error.proofs)
-        raise DeliveryError(
-            "FAIL",
-            str(target),
-            "Git Commit 返回失败；已回读实际 HEAD 与 Worktree 状态",
-            "根据命令 Evidence 和回读状态处理 Hook 或配置；若 HEAD 已变化，不得盲目重试",
-            proofs,
-            changed_targets=changed,
-            details=details,
-        )
+    head_before = direct_ref_oid(target, "refs/heads/{}".format(branch))
+    if head_before != previous_sha:
+        raise DeliveryError("BLOCKED", branch, "冻结 Tree 后 Issue HEAD 已变化", "重新检查、冻结并提交", proofs, details=details)
 
-    head = run_git(target, "rev-parse", "HEAD")
-    new_sha = head.stdout.strip()
-    proofs.append(
-        evidence(
-            "命令输出",
-            "git -C {} rev-parse HEAD".format(target),
-            command_reference(head),
-            "读取 Commit 后 HEAD",
-        )
-    )
-    changed = ["refs/heads/{}@{}".format(branch, new_sha)]
-    if head.returncode or not SHA_RE.fullmatch(new_sha) or new_sha == previous_sha:
-        raise DeliveryError(
-            "FAIL",
-            branch,
-            "Commit 后无法验证新的 HEAD SHA",
-            "保留 Git 状态并进入 Troubleshooting",
-            proofs,
-            changed_targets=changed,
-            details=details,
-        )
-    details.update({"local_sha": new_sha, "commit_sha": new_sha})
+    created = run_git(target, "commit-tree", expected_tree, "-p", previous_sha, "-F", "-", input_text=message.rstrip() + "\n", reconcile_timeout=True)
+    new_sha = created.stdout.strip().lower()
+    proofs.append(evidence("命令输出", "git commit-tree <frozen-tree> -p <head> -F -", "exit={}; output=<redacted>".format(created.returncode), "从已 guard 的冻结 Tree 创建单父 Commit 对象"))
+    if SHA_RE.fullmatch(new_sha) and new_sha != previous_sha:
+        details["dangling_commit_sha"] = new_sha
+    if created.returncode or not SHA_RE.fullmatch(new_sha) or new_sha == previous_sha:
+        raise DeliveryError("FAIL", branch, "无法确认从冻结 Tree 创建 Commit 对象", "检查 dangling_commit_sha 与对象状态；Branch 尚未由本动作更新", proofs, details=details)
+
     parents = run_git(target, "rev-list", "--parents", "-n", "1", new_sha)
     committed_tree = run_git(target, "rev-parse", "{}^{{tree}}".format(new_sha))
-    parent_fields = parents.stdout.split()
-    actual_tree = committed_tree.stdout.strip()
-    proofs.extend(
-        [
-            evidence(
-                "命令输出",
-                "git -C {} rev-list --parents -n 1 <commit>".format(target),
-                "exit={}; parent_count={}".format(parents.returncode, max(0, len(parent_fields) - 1)),
-                "验证新 Commit 是接在原 HEAD 后的单父 Commit",
-            ),
-            evidence(
-                "命令输出",
-                "git -C {} rev-parse <commit>^{{tree}}".format(target),
-                command_reference(committed_tree),
-                "验证 Commit Tree 与调用前 staged Index Tree 一致",
-            ),
-        ]
-    )
-    if (
-        parents.returncode
-        or parent_fields != [new_sha, previous_sha]
-        or committed_tree.returncode
-        or actual_tree != expected_tree
-    ):
-        raise DeliveryError(
-            "FAIL",
-            branch,
-            "Commit 已创建，但父提交或 Tree 不符合普通 staged Commit 契约",
-            "保留 Commit SHA，检查 Hook 或并发写入并进入 Troubleshooting",
-            proofs,
-            changed_targets=changed,
-            details=details,
-        )
-    try:
-        post_status, post_proofs = worktree_status(target)
-    except DeliveryError as exc:
-        exc.proofs = proofs + exc.proofs
-        exc.changed_targets = changed
-        exc.details = details
-        raise
+    if parents.returncode or parents.stdout.split() != [new_sha, previous_sha] or committed_tree.returncode or committed_tree.stdout.strip().lower() != expected_tree:
+        raise DeliveryError("FAIL", branch, "新 Commit 对象未精确绑定冻结 Tree/Parent", "保留悬空对象并进入 Troubleshooting", proofs, details=details)
+
+    updated = run_git(target, "update-ref", "--no-deref", "refs/heads/{}".format(branch), new_sha, previous_sha, reconcile_timeout=True)
+    update_reference = "exit=124; timeout=30s; output=<redacted>" if getattr(updated, "timed_out", False) else command_reference(updated, hide_output=True)
+    proofs.append(evidence("命令输出", "git update-ref refs/heads/<issue> <new> <old>", update_reference, "以 compare-and-swap 原子推进 Issue Branch"))
+    observed_sha = direct_ref_oid(target, "refs/heads/{}".format(branch))
+    if updated.returncode or observed_sha != new_sha:
+        details["local_sha"] = observed_sha if SHA_RE.fullmatch(observed_sha) else previous_sha
+        raise DeliveryError("FAIL", branch, "Branch 原子更新失败或后置 HEAD 不一致", "保留悬空 Commit SHA；重新 inspect，禁止盲目重试", proofs, changed_targets=[] if observed_sha == previous_sha else ["refs/heads/{}@{}".format(branch, observed_sha)], details=details)
+
+    changed = ["refs/heads/{}@{}".format(branch, new_sha)]
+    details.update({"local_sha": new_sha, "commit_sha": new_sha, "dangling_commit_sha": None})
+    post_status, post_proofs = worktree_status(target)
     proofs.extend(post_proofs)
     details["worktree_status"] = post_status
     if not post_status["clean"]:
-        raise DeliveryError(
-            "FAIL",
-            str(target),
-            "Commit 已创建，但 Worktree 不再 clean",
-            "保留 Commit SHA，检查 Hook 或并发写入后再推进",
-            proofs,
-            changed_targets=changed,
-            details=details,
-        )
-    return result(
-        "PASS",
-        "已创建并验证 Commit {}".format(new_sha),
-        changed_targets=changed,
-        proofs=proofs,
-        next_action="执行 push 并验证真实远端 Ref",
-        details=details,
+        raise DeliveryError("FAIL", str(target), "精确 Commit 已创建，但 Index/Worktree 在冻结后变化", "保留 Commit SHA 与并发改动，人工核对后再推进", proofs, changed_targets=changed, details=details)
+    return result("PASS", "已从 guard 后冻结 Tree 创建并验证 Commit {}".format(new_sha), changed_targets=changed, proofs=proofs, next_action="先对该本地 SHA 执行 Independent Review", details=details)
+
+
+def review_attempt(value: Optional[str], proofs: List[Dict[str, str]], details: Dict[str, object]) -> int:
+    if not value or not value.isdigit() or int(value) < 1:
+        raise DeliveryError("BLOCKED", "review_attempt", "Review attempt 必须是正整数", "提供当前 Independent Review 的正整数 attempt", proofs, details=details)
+    return int(value)
+
+
+def authorization_prefix(details: Dict[str, object]) -> str:
+    return "refs/dsh/review-authorizations/{}/{}/".format(details["work_item"], details["issue"])
+
+
+def authorization_ref(details: Dict[str, object], attempt: int, reviewed_sha: str) -> str:
+    reference = "{}attempt-{}/{}".format(authorization_prefix(details), attempt, reviewed_sha)
+    checked = run_git(Path(str(details["worktree"])), "check-ref-format", reference)
+    if checked.returncode:
+        raise DeliveryError("BLOCKED", "review_authorization.ref", "派生 Review authorization ref 不符合 Git ref 格式", "核对已验证 Work Item、Issue、attempt 与 SHA", details=details)
+    return reference
+
+
+def serialize_authorization(payload: Dict[str, object]) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+
+
+def authorization_payload(details: Dict[str, object], reviewer: str, attempt: int, reviewed_sha: str, evidence_items: List[str]) -> Dict[str, object]:
+    return {
+        "schema_version": 1,
+        "owner": "git-delivery",
+        "work_item": str(details["work_item"]),
+        "issue": str(details["issue"]),
+        "reviewer": reviewer,
+        "verdict": "APPROVED",
+        "reviewed_sha": reviewed_sha,
+        "attempt": attempt,
+        "evidence": evidence_items,
+    }
+
+
+def read_authorization_ref(target: Path, reference: str, details: Dict[str, object], missing_ok: bool = False) -> Optional[Tuple[str, Dict[str, object], bytes]]:
+    try:
+        object_id = direct_ref_oid(target, reference, object_type="blob", missing_ok=missing_ok)
+    except DeliveryError as exc:
+        exc.location = "review_authorization"
+        exc.details = details
+        raise
+    if object_id is None:
+        return None
+    content = run_git_bytes(target, "cat-file", "blob", object_id)
+    confirmed = direct_ref_oid(target, reference, object_type="blob")
+    if content.returncode:
+        raise DeliveryError("BLOCKED", "review_authorization", "authority blob 不可读", "修复 Git object database 后重新授权", details=details)
+    if confirmed != object_id:
+        raise DeliveryError("BLOCKED", "review_authorization", "authority ref 在验证期间发生变化或不再是 direct ref", "保留现场并在并发写入停止后重试", details=details)
+    try:
+        payload = json.loads(content.stdout.decode("utf-8", errors="strict"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise DeliveryError("BLOCKED", "review_authorization", "authority blob 不是严格 UTF-8 JSON", "修复或删除损坏 ref 后重新授权", details=details) from exc
+    if type(payload) is not dict:
+        raise DeliveryError("BLOCKED", "review_authorization", "authority blob 必须是 JSON object", "修复或删除损坏 ref 后重新授权", details=details)
+    return object_id, payload, content.stdout
+
+
+def authorization_is_valid(payload: Dict[str, object], details: Dict[str, object], attempt: int, reviewed_sha: str) -> bool:
+    expected = {
+        "schema_version": 1,
+        "owner": "git-delivery",
+        "work_item": str(details["work_item"]),
+        "issue": str(details["issue"]),
+        "verdict": "APPROVED",
+        "reviewed_sha": reviewed_sha,
+        "attempt": attempt,
+    }
+    reviewer = payload.get("reviewer")
+    evidence_items = payload.get("evidence")
+    string_fields = ("owner", "work_item", "issue", "verdict", "reviewed_sha", "reviewer")
+    return (
+        set(payload) == set(expected) | {"reviewer", "evidence"}
+        and type(payload.get("schema_version")) is int
+        and type(payload.get("attempt")) is int
+        and all(type(payload.get(key)) is str and bool(str(payload[key]).strip()) for key in string_fields)
+        and all(payload.get(key) == value for key, value in expected.items())
+        and REVIEWER_RE.fullmatch(str(reviewer)) is not None
+        and type(evidence_items) is list
+        and bool(evidence_items)
+        and all(type(item) is str and bool(item.strip()) for item in evidence_items)
     )
 
 
-def push_action(target: Path, branch: str, remote: str, details: Dict[str, object], proofs: List[Dict[str, str]]) -> Dict[str, object]:
+def valid_authorization_blob(payload: Dict[str, object], serialized: bytes, details: Dict[str, object], attempt: int, reviewed_sha: str) -> bool:
+    return authorization_is_valid(payload, details, attempt, reviewed_sha) and serialized == serialize_authorization(payload).encode("utf-8")
+
+
+def authorize_review_action(details: Dict[str, object], proofs: List[Dict[str, str]], reviewer: Optional[str], reviewed_sha: Optional[str], attempt_value: Optional[str], evidence_items: Optional[List[str]]) -> Dict[str, object]:
+    if not reviewer or not REVIEWER_RE.fullmatch(reviewer):
+        raise DeliveryError("BLOCKED", "reviewer", "Reviewer identity 必须非空且符合安全字符约束", "提供实际 Independent Reviewer identity", proofs, details=details)
+    if not reviewed_sha or not SHA_RE.fullmatch(reviewed_sha):
+        raise DeliveryError("BLOCKED", "reviewed_sha", "reviewed SHA 必须是完整 Commit SHA", "提供 Independent Review 的精确完整 SHA", proofs, details=details)
+    reviewed_sha = reviewed_sha.lower()
+    if reviewed_sha != str(details["local_sha"]).lower():
+        raise DeliveryError("BLOCKED", "reviewed_sha", "Review SHA 与当前 HEAD 不一致", "对当前 HEAD 重新 Independent Review", proofs, details=details)
+    attempt = review_attempt(attempt_value, proofs, details)
+    if not evidence_items or any(not isinstance(item, str) or not item.strip() for item in evidence_items):
+        raise DeliveryError("BLOCKED", "review_evidence", "Review evidence 必须至少包含一条非空引用", "通过 --review-evidence 记录非空 Review Evidence", proofs, details=details)
+
+    target = Path(str(details["worktree"]))
+    expected = authorization_payload(details, reviewer, attempt, reviewed_sha, [item.strip() for item in evidence_items])
+    serialized = serialize_authorization(expected)
+    reference = authorization_ref(details, attempt, reviewed_sha)
+    identified = run_git(target, "hash-object", "--stdin", input_text=serialized)
+    blob_id = identified.stdout.strip().lower()
+    proofs.append(evidence("命令输出", "git hash-object --stdin", command_reference(identified, hide_output=True), "计算 canonical Review authorization blob ID；尚未写入 object database 或 authority ref"))
+    if identified.returncode or not SHA_RE.fullmatch(blob_id):
+        raise DeliveryError("FAIL", "review_authorization.blob", "无法计算 canonical authority blob ID", "修复 Git object database 后重试", proofs, details=details)
+
+    before = read_authorization_ref(target, reference, details, missing_ok=True)
+    if before is not None:
+        existing_id, existing_payload, existing_serialized = before
+        details.update({"review_authorization": existing_payload, "review_authorization_ref": reference, "review_authorization_blob": existing_id})
+        if existing_id == blob_id and existing_serialized == serialized.encode("utf-8") and existing_payload == expected and valid_authorization_blob(existing_payload, existing_serialized, details, attempt, reviewed_sha):
+            proofs.append(evidence("本地 Gate", reference, "blob={}; reviewed_sha={}; attempt={}".format(existing_id, reviewed_sha, attempt), "已存在 authority ref 精确指向 byte-equivalent canonical payload"))
+            return result("PASS", "相同 Independent Review authority ref 已存在，幂等确认", proofs=proofs, details=details)
+        raise DeliveryError("BLOCKED", "review_authorization", "同一 Work Item/Issue/attempt/SHA 的 authority ref 已存在且内容冲突", "保留现有 ref 并人工核对；不得覆盖", proofs, details=details)
+
+    written = run_git(target, "hash-object", "-w", "--stdin", input_text=serialized)
+    written_id = written.stdout.strip().lower()
+    proofs.append(evidence("命令输出", "git hash-object -w --stdin", command_reference(written, hide_output=True), "写入 canonical Review authorization blob；blob 单独不构成授权"))
+    if written.returncode or written_id != blob_id:
+        raise DeliveryError("FAIL", "review_authorization.blob", "canonical authority blob 写入失败或 object ID 不一致", "修复 Git object database 后重试", proofs, details=details)
+
+    zero_id = "0" * len(blob_id)
+    updated = run_git(target, "update-ref", "--no-deref", reference, blob_id, zero_id, reconcile_timeout=True)
+    update_reference = "exit=124; timeout=30s; output=<redacted>" if getattr(updated, "timed_out", False) else command_reference(updated, hide_output=True)
+    proofs.append(evidence("命令输出", "git update-ref <authority-ref> <blob> <zero>", update_reference, "以 compare-and-swap 从不存在状态创建 authority ref"))
+    observed = read_authorization_ref(target, reference, details, missing_ok=True)
+    changed = ["{}@{}".format(reference, observed[0])] if observed is not None else []
+    if observed is None:
+        raise DeliveryError("FAIL", "review_authorization", "authority ref CAS 未生效且后置回读仍缺失", "检查 Git ref transaction 失败原因后重试", proofs, details=details)
+    observed_id, payload, observed_serialized = observed
+    details.update({"review_authorization": payload, "review_authorization_ref": reference, "review_authorization_blob": observed_id})
+    if observed_id != blob_id or observed_serialized != serialized.encode("utf-8") or payload != expected or not valid_authorization_blob(payload, observed_serialized, details, attempt, reviewed_sha):
+        raise DeliveryError("FAIL", "review_authorization", "authority ref CAS 失败或竞争者写入了冲突 payload", "保留 observed ref 并人工核对；不得覆盖", proofs, changed_targets=changed, details=details)
+    proofs.append(evidence("本地 Gate", reference, "blob={}; reviewed_sha={}; attempt={}".format(observed_id, reviewed_sha, attempt), "后置回读验证 ref 直接指向 byte-equivalent canonical blob"))
+    summary = "已原子记录并验证 local-only Git authority ref" if updated.returncode == 0 else "CAS 非零或超时后回读确认 authority ref 已精确生效"
+    return result("PASS", summary, changed_targets=changed, proofs=proofs, next_action="执行 push；Issue Markdown 仅作非权威投影", details=details)
+
+
+def validate_review_authorization(details: Dict[str, object], attempt_value: Optional[str], proofs: List[Dict[str, str]]) -> None:
+    attempt = review_attempt(attempt_value, proofs, details)
+    local_sha = str(details["local_sha"]).lower()
+    target = Path(str(details["worktree"]))
+    reference = authorization_ref(details, attempt, local_sha)
+    observed = read_authorization_ref(target, reference, details)
+    assert observed is not None
+    blob_id, payload, serialized = observed
+    if not valid_authorization_blob(payload, serialized, details, attempt, local_sha):
+        raise DeliveryError("BLOCKED", "review_authorization", "authority blob 的 canonical bytes、精确身份、Reviewer 或 Evidence 不匹配", "为当前 HEAD 与 attempt 记录有效 APPROVED authorization", proofs, details=details)
+
+    proofs.append(evidence("本地 Gate", reference, "blob={}; reviewed_sha={}; attempt={}".format(blob_id, local_sha, attempt), "Remote access 前消费显式选择的 exact direct ref 与 canonical Git blob；attempt 仅为审计选择器"))
+    details.update({"review_authorization": payload, "review_authorization_ref": reference, "review_authorization_blob": blob_id})
+
+
+def push_action(target: Path, branch: str, remote: str, details: Dict[str, object], proofs: List[Dict[str, str]], attempt_value: Optional[str]) -> Dict[str, object]:
+    validate_review_authorization(details, attempt_value, proofs)
     if not details["worktree_status"]["clean"]:
         raise DeliveryError(
             "BLOCKED",
@@ -935,6 +1358,8 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
             proofs,
             details=details,
         )
+    local_sha = str(details["local_sha"]).lower()
+    ensure_branch_fresh(target, branch, local_sha, details, proofs, "before-remote-access")
     remote_target, remote_target_fingerprint_before = require_remote(target, remote, proofs)
     reject_mirror_remote(target, remote, proofs)
     branch_ref = "refs/heads/{}".format(branch)
@@ -972,7 +1397,8 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
             details=details,
         )
 
-    refspec = "{}:refs/heads/{}".format(branch, branch)
+    ensure_branch_fresh(target, branch, local_sha, details, proofs, "before-push")
+    refspec = "{}:refs/heads/{}".format(local_sha, branch)
     push_args = (
         "-c",
         "push.followTags=false",
@@ -997,26 +1423,30 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
         "--no-atomic",
         "--no-push-option",
         "--porcelain",
-        "--set-upstream",
-        remote,
+        "--",
+        remote_target,
         refspec,
     )
-    proc = run_git(target, *push_args, remote_action=True, reconcile_timeout=True)
+    proc = run_git(
+        target,
+        *push_args,
+        remote_action=True,
+        reconcile_timeout=True,
+        isolated_transport=True,
+    )
     proofs.append(
         evidence(
             "外部能力结果",
-            "git -C {} <isolated-push-config> push <negative-safety-flags> --set-upstream {} {}".format(
-                target, remote, refspec
-            ),
-            "exit={}; {}output=<redacted>; pre_target_fingerprint={}".format(
+            "git <isolated-transport-config> push <negative-safety-flags> <frozen-target> <local-sha>:refs/heads/<deterministic>",
+            "exit={}; status={}; {}target_fingerprint={}".format(
                 proc.returncode,
+                "PASS" if proc.returncode == 0 else "FAIL",
                 "timeout=30s; " if getattr(proc, "timed_out", False) else "",
                 remote_target_fingerprint_before,
             ),
             "按动作前 Target 指纹执行非强制同名 Branch Push；实际 Target 以后置指纹和 Ref 回读为准",
         )
     )
-    local_sha = str(details["local_sha"])
     after_refs: Optional[Dict[str, str]] = None
     upstream_after: Optional[Dict[str, object]] = None
     observation_errors = []
@@ -1042,7 +1472,7 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
     changed_refs = set()
     after_sha: Optional[str] = None
     if after_refs is not None:
-        changed.extend(changed_remote_targets(remote, before_refs, after_refs))
+        changed.extend(changed_remote_targets(remote_target_fingerprint_before, before_refs, after_refs))
         changed_refs = {
             ref for ref in set(before_refs) | set(after_refs) if before_refs.get(ref) != after_refs.get(ref)
         }
@@ -1093,10 +1523,6 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
                     "branch_sha": changed_target_sha,
                 }
             )
-            if changed_target_sha == local_sha:
-                changed.append(
-                    "{}:{}@{}".format(details["remote_target_fingerprint_after"], branch_ref, local_sha)
-                )
         except DeliveryError as exc:
             observation_errors.append(exc)
     details["remote_target_branch_observations"] = target_observations
@@ -1151,16 +1577,41 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
             changed_targets=changed,
             details=details,
         )
-    if after_sha != local_sha or upstream_after["status"] != "MATCH" or upstream_after["sha"] != local_sha:
+    if after_sha != local_sha:
         raise DeliveryError(
             "FAIL",
             "remote.{}".format(remote),
-            "Push 返回成功，但本地、Upstream 或真实远端 SHA 不一致",
+            "Push 返回成功，但本地与 Frozen Target 的真实远端 SHA 不一致",
             "保留全部 SHA Evidence 并进入 Troubleshooting；禁止 Force Push",
             proofs,
             changed_targets=changed,
             details=details,
         )
+    try:
+        upstream_after, upstream_changes = ensure_upstream_after_url_push(
+            target, branch, remote, local_sha, upstream_after, proofs
+        )
+    except DeliveryError as exc:
+        exc.changed_targets = changed + exc.changed_targets
+        exc.details = details
+        raise
+    changed.extend(upstream_changes)
+    details.update({"upstream": upstream_after, "upstream_sha": upstream_after["sha"]})
+    if upstream_after["status"] != "MATCH" or upstream_after["sha"] != local_sha:
+        raise DeliveryError(
+            "FAIL",
+            branch,
+            "Frozen Target Push 成功，但本地 Upstream 回读不一致",
+            "保留远端 SHA 与本地配置 Evidence 并进入 Troubleshooting；禁止重复 Push",
+            proofs,
+            changed_targets=changed,
+            details=details,
+        )
+    try:
+        ensure_branch_fresh(target, branch, local_sha, details, proofs, "before-pass")
+    except DeliveryError as exc:
+        exc.changed_targets = changed
+        raise
     return result(
         "PASS",
         "已 Push 并验证本地、Upstream、真实远端 SHA 一致：{}".format(local_sha),
@@ -1173,13 +1624,20 @@ def push_action(target: Path, branch: str, remote: str, details: Dict[str, objec
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = JsonParser(add_help=False, allow_abbrev=False)
-    parser.add_argument("action", choices=("inspect", "commit", "push"))
+    parser.add_argument("action", choices=("inspect", "commit", "authorize-review", "push"))
     parser.add_argument("--workspace-root", required=True)
     parser.add_argument("--work-item", required=True)
     parser.add_argument("--issue", required=True)
-    parser.add_argument("--service", required=True)
+    parser.add_argument("--target-kind", choices=("workspace", "service"), required=True)
+    parser.add_argument("--service")
+    parser.add_argument("--base-branch", required=True)
+    parser.add_argument("--base-sha", required=True)
     parser.add_argument("--message")
     parser.add_argument("--remote", default="origin")
+    parser.add_argument("--reviewer")
+    parser.add_argument("--reviewed-sha")
+    parser.add_argument("--review-attempt")
+    parser.add_argument("--review-evidence", action="append")
     return parser.parse_args(argv)
 
 
@@ -1187,12 +1645,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     details: Dict[str, object] = {}
     try:
         args = parse_args(argv if argv is not None else sys.argv[1:])
-        _, repo, target, branch = resolve_inputs(args)
-        details, proofs = validate_association(repo, target, branch)
+        _, repo, target, branch, target_kind, target_id, base_branch, base_sha = resolve_inputs(args)
+        details, proofs = validate_association(repo, target, args.work_item, args.issue, branch, base_branch, base_sha, target_kind, target_id)
         action = {
             "inspect": lambda: inspect_action(target, branch, args.remote, details, proofs),
             "commit": lambda: commit_action(target, branch, args.message, details, proofs),
-            "push": lambda: push_action(target, branch, args.remote, details, proofs),
+            "authorize-review": lambda: authorize_review_action(details, proofs, args.reviewer, args.reviewed_sha, args.review_attempt, args.review_evidence),
+            "push": lambda: push_action(target, branch, args.remote, details, proofs, args.review_attempt),
         }[args.action]
         output = action()
     except DeliveryError as exc:

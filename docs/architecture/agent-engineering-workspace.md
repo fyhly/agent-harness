@@ -2,15 +2,9 @@
 
 ## 1. 项目目标
 
-本项目的交付物是**面向 Agent 的研发流程与规范本身**。`.agents/` 下的 Workflow、Policy、Role、Template 和
-Skill 是产品正文，不是辅助说明；`docs/`、`work/`、`repos/` 和 `worktrees/` 是这套规范运行所需的知识、任务
-和代码承载层。
+建立一个统一的 Multi-Repo Agent Engineering Workspace。
 
-在此前提下，本 Workspace 同时是一个统一的 Multi-Repo Agent Engineering Workspace：Agent 从 Workspace 根
-目录工作，获得整个微服务系统的全局视角，同时保持各服务独立 Git Repository 边界。
-
-规范是否合格由一条判据衡量：Agent 无需扫描全部目录，即可确定入口、当前阶段、适用规则、所需产物、执行
-能力和停止条件。
+Agent 从 Workspace 根目录工作，获得整个微服务系统的全局视角，同时保持各服务独立 Git Repository 边界。
 
 ## 2. 核心原则
 
@@ -18,18 +12,10 @@ Skill 是产品正文，不是辅助说明；`docs/`、`work/`、`repos/` 和 `w
 2. 不使用 Git Submodule。
 3. `repos/` 是真实代码基准视图。
 4. `worktrees/` 是实际开发区。
-5. `.agents/` 是本项目的产品正文，定义 Agent 怎么工作。
+5. `.agents/` 定义 Agent 怎么工作。
 6. `docs/` 保存系统和工程知识。
 7. `work/` 保存实际 Work Item。
 8. 顶层结构保持稳定，不随意扩张。
-9. 每条规则只有一处权威正文，其余位置只保留索引或链接。
-10. 长期文档不保存运行时状态；能力与 Provider 结论一律由逐次 preflight Evidence 产生。
-11. 不设置不必要的门禁与测试。每一个 Gate、必需检查和验证要求都必须能说明它防住了哪一类真实失败；说不出来
-    的即为多余，应删除或降级为建议。门禁的成本是 Agent 每次都要读它、判它、记录它，因此冗余门禁直接降低
-    规范的可用性。
-
-原则 11 不适用于以下四项：Merge、Production Approval、Production 部署，以及批准范围外的回滚。这四项的人工
-决定边界与真实不可恢复后果绑定，不因简化而放宽。
 
 ## 3. 最终目录
 
@@ -73,89 +59,6 @@ agent-harness/
 `master` 基线分支上审阅并人工合入 `master`，业务分支再定期合入 `master` 更新。业务配置不得随业务
 分支整体反向合入 `master`。
 
-**所有分支一律使用 `feature/` 前缀**，不再按 Work Item 类型映射前缀：
-
-| 分支用途 | 命名 |
-| --- | --- |
-| 业务分支 | `feature/<business-id>` |
-| 通用规则基线分支 | `feature/<issue-topic>`，从已验证 `gitlab/master` 创建，审阅后人工合入 `master` |
-| Service Issue 开发分支 | `feature/<issue-topic>`，`issue-topic` 取自 `ISSUE-<至少三位序号>-<小写 kebab-case 业务含义>` 的语义后缀 |
-
-`issue-topic` 不包含 Work Item ID、Issue 序号或 Service ID。仓库中已存在的 `chore/*` 分支是本约束确立前的
-历史命名，不作为新分支的样板。
-
-#### Work Item 记录的分支归属
-
-`work/` 下的真实 Work Item 实例是任务上下文，不是通用协议，因此与 `services.yaml` 遵循同一规则：
-
-| 分支 | `work/` 内容 |
-| --- | --- |
-| `master` | 只保留五个分类目录与各自 `README.md`，不含任何真实 Work Item 实例 |
-| 工作分支 | 保存该任务的 Work Item、Issue、Plan、Decision 和 Release 记录 |
-
-因此：
-
-- Work Item 记录进版本控制（可 Review、有历史、可恢复），但**只在其工作分支上**；
-- 合入 `master` 的分支不得包含 `work/` 下的实例文件。一条分支若同时含协议改动与 Work Item 记录，必须拆分：
-  协议改动单独成分支合入 `master`，记录留在工作分支；
-- 承载 Work Item 记录的工作分支**不可在合并后删除**——它是这些记录的唯一版本化位置。Issue 级开发分支在其
-  改动合入 `master` 后可以删除，但承载记录的父分支必须保留。
-
-同一理由适用于业务分支：`services.yaml` 映射与 Service Deployment Runbook 只在业务分支，不反向合入 `master`。
-
-### 3.2 层级职责契约
-
-本节是各层职责的唯一权威定义。任何一段正文放在哪一层，由「该层只回答什么」决定；不属于本层的内容只保留
-索引或链接。一致性检查以本表为判据。
-
-| 层级 | 只回答什么 | 不保存什么 |
-| --- | --- | --- |
-| `AGENTS.md` | 请求进入哪个入口、如何逐层加载、事实去哪里找 | Workflow 步骤、Policy 条款、运行时状态 |
-| `.agents/workflows/` | 当前阶段做什么、先后顺序、输入输出、引入哪些 Policy | Policy 规则正文、Provider 命令、运行时状态 |
-| `.agents/policies/` | 什么条件允许、禁止、阻塞或要求人工决定 | 执行顺序、任务实例状态、运行时状态 |
-| `.agents/roles/` | 当前职责、输入输出和交接边界 | Workflow 状态、长期身份 |
-| `.agents/templates/` | 正式产物的字段和结构 | 真实 Work Item、Issue、Plan 或 Release |
-| `.agents/skills/` | 一个具体动作如何安全执行并产生 Evidence | Workflow 或 Gate 的最终结论 |
-| `docs/architecture/` | Workspace 总体架构与已确认的系统级边界 | Workflow 步骤、Policy 条款、运行时状态 |
-| `docs/`（其余） | 已验证的长期系统与工程知识 | 当前任务进度、当前机器或 Provider 状态 |
-| `work/` | 真实任务的目标、决定、计划、状态和 Evidence 引用 | 跨任务通用规则 |
-| `repos/` | 已接入 Service 的只读代码基准 | Work Item 修改 |
-| `worktrees/` | Issue 级隔离开发区 | 长期知识或全局任务状态 |
-
-### 3.3 Agent 阅读路径
-
-```text
-根 AGENTS.md
-→ 唯一任务入口 / Workflow
-→ Workflow 声明的当前阶段 Policy
-→ 按需 Role、Template、Skill
-→ 当前 Work Item 与目标代码/知识
-→ 实时 Evidence
-→ 阶段 Gate、回顾汇报与下一阶段
-```
-
-每一跳必须由上游索引或 Workflow 显式引用。Agent 不依赖全目录扫描、文件名猜测，也不依赖长期文档中的
-历史运行状态。
-
-### 3.4 结构不变量
-
-以下条件可被机械检查，任一不满足即为结构缺陷：
-
-1. `AGENTS.md` 不包含 Workflow 步骤正文或 Policy 规则正文，只包含路由、加载协议、Source of Truth 路由和
-   不可绕过的元约束。
-2. 每个 Workflow 显式声明自己的触发条件，以及每个阶段必须读取的 Policy；Policy 引用挂在对应流程步骤上，
-   不只堆在文件末尾。
-3. 每条规则只有一处权威正文；其余出现位置只能是链接。
-4. 长期文档（`AGENTS.md`、`README.md`、`.agents/`、`docs/`）不包含运行时或 Provider 状态断言。
-5. 全部内部相对链接可解析，无断链。
-6. Workflow 的状态词表一致：`BLOCKED`、`ASK_HUMAN`、`FAIL`、`NOT_CONFIGURED`。该阶段结构上不可能触发的状态
-   可以省略，但必须在该 Workflow 中说明为何不适用；额外状态同样必须在该 Workflow 中说明理由。
-7. 通用交付链不把 Repository 强制路由到特定 Provider；Provider 由 `docs/system/services.yaml` 的实际来源
-   与逐次 preflight 决定。
-8. Workspace 顶层不出现被禁止的目录；`work/` 下不出现全局 `issues/`、`plans/`、`releases/`。
-9. `master` 的 `work/` 只含五个分类目录与各自 `README.md`，不含任何真实 Work Item 实例（见 §3.1「Work Item
-   记录的分支归属」）。
-
 ## 4. Agent 协议
 
 `.agents/` 按职责分为：
@@ -167,6 +70,9 @@ agent-harness/
 - Skill：定义具体能力的执行契约。
 
 协议只描述可验证的推进条件。依赖外部 Provider 的动作在未配置时必须返回 `NOT_CONFIGURED` 或 `BLOCKED`，不得伪造成功。
+Main Agent 在 Intake、Requirement Delivery 与 Planning 等实施前阶段可按相应 Role 契约撰写和协调正式产物，
+不要求另设独立作者；一旦某 Issue 进入 Implementation Delivery，Main Agent 只承担 Coordinator，除编排/
+调度状态记录外不得写代码、测试、协议、模板或实现所需文档，实际写入必须由唯一 Developer Owner 完成。
 
 ## 5. 系统知识与 Work Item 模型
 
@@ -175,7 +81,11 @@ agent-harness/
 没有真实证据时使用合法空结构或明确的 `UNKNOWN`、`NOT_CONFIGURED`，不得根据 Repo 名称猜测职责。
 该配置按 Branch 隔离：`master` 固定为空 mapping，业务分支保存本业务的一个或多个 Service。
 
-`work/` 只接受 Requirement、Bug、Incident、Tech Debt、Maintenance 五类 Work Item。Issue、Plan、Decision 和 Release 必须归属于具体父 Work Item，不建立全局集合。
+`work/` 只接受 Requirement、Bug、Incident、Tech Debt、Maintenance 五类 Work Item。新 Requirement 以
+`REQ-<YYYYMMDD>-<slug>` 为权威模型，按 `Requirement → Solution → Milestone → Issue → Plan` 渐进创建，
+从各对象 Markdown 读取状态且不预建 `status.yaml` 或空 `release/`；Bug、Incident、Tech Debt、Maintenance
+和旧序号 Requirement 五个兼容家族保留既有 ID、状态来源和必需结构。所有 Issue、Plan、Decision 和 Release
+都必须归属于具体父 Work Item，不建立全局集合。
 
 文档维护优先更新已有正式来源（Source of Truth），并在变更后检查协议、架构、系统知识和 Work Item 引用的一致性。
 
@@ -185,45 +95,138 @@ agent-harness/
 它不是 Submodule，也不直接承载 Work Item 修改。运行时 Repo 由外层 `.gitignore` 排除，避免外层
 Repository 收录嵌套 Repo 或 Gitlink。
 
-纯 Repository 接入是独立的 Workspace 基础能力，不创建 Work Item、Issue、Plan 或 Release；其配置、基准
-视图和 Runbook 路由由 [`Repository Onboarding Workflow`](../../.agents/workflows/repository-onboarding.md)、
-[`docs/system/README.md`](../system/README.md) 和 `docs/system/services.yaml` 定义。
+纯接入已有 Repository 是 Workspace 基础操作，不创建 Work Item、Issue、Plan 或 Release：
 
-Service 与 Workspace 是两类不同的执行目标：Service 目标使用已确认 Repository 的独立开发区；Workspace
-目标面向外层 Agent Harness，不绑定 Service，使用从已验证 `master` 基线创建的 Issue Branch，不在
-`repos/<service>/` 中实施。两类目标的隔离、Branch、Worktree、清理和任务外文件保护统一以
-[`Delivery Safety`](../../.agents/policies/delivery-safety.md) 为准，具体 Worktree 动作按适用
-[`Issue Worktree Skill`](../../.agents/skills/issue-worktree/SKILL.md) 路由。
+```text
+用户确认 Service + Repository
+→ services.yaml
+→ Repository Onboarding
+→ repos/<service>/
+→ docs/runbooks/<service>-deployment.md
+```
 
-阶段顺序、本地实现与 `LOCAL_READY` 的判定由适用 Workflow 定义；本架构只保留 Multi-Repo、Repository
-边界和 Workspace/Service 隔离模型，不重复 Workflow 步骤或 Policy 条款。
+配置只含 Service ID 与 Repository；本地路径固定为 `repos/<service>/`，默认分支来自 Remote HEAD，
+Runbook 路径固定为 `docs/runbooks/<service>-deployment.md`。接入只允许安全 Clone、匹配 Origin 的干净默认
+分支 fast-forward 与只读检查；部署方式必须来自真实项目文件、Provider 只读 Evidence 或用户确认，并固定
+记录项目与目标、环境与流水线、部署步骤、部署后验证、回滚与人工边界五部分。缺少可信部署方式时整体
+接入 `BLOCKED`，不创建占位 Runbook，也不执行构建、测试、PR 或部署。
+
+实际开发按 `worktrees/<work-item-id>/<issue-id>-<target>/` 隔离。`target_kind=service` 指向
+`repos/<service>/`，`target_kind=workspace` 指向 Workspace Repository 根；两者都使用确定性 Branch 与
+独立 Worktree，不保留 Workspace 原生 Git 例外。同一 Work Item、同一目标允许多个 Issue，各自使用
+`feature/<issue-topic>` Branch（五类前缀统一为 `feature/`）。新日期型 Requirement 从 `ISSUE-<YYYYMMDD>-<slug>` 取 `<slug>`；Bug、
+Incident、Tech Debt、Maintenance 和旧 Requirement 从 `ISSUE-<至少三位序号>-<slug>` 取 `<slug>`。
+Work Item ID、Issue 日期/序号和目标 ID 均不进入 Branch 名。
+
+Issue Worktree 创建 Branch 时同时原子创建
+`refs/dsh/issue-bases/<full-work-item-id>/<full-issue-id>/<branch>/<target-kind>/<target-id>/<base-branch>`
+Binding Ref，把不可变完整 Work Item/Issue 身份、Base SHA、Branch 和 Target 固定为 create、inspect、commit
+handoff、cleanup 与 guard 的共同事实来源。历史 topic-only Binding 的 create/复用/inspect/commit 均
+`BLOCKED`；cleanup 只能在请求身份推导的精确 clean registered Worktree 上建立完整 Work Item/Issue retirement
+archive，且保持阻塞。retired marker 优先于任何 identity ref；Human/Coordinator 必须显式执行
+`migrate-retired-binding`，在机械验证 path/branch/base/HEAD/clean registration 后原子替换为 identity binding；
+仅兼容当前 Branch HEAD、exact identity、请求 Base SHA 三者相等，旧式 identityless retired head/base pair 同为一个旧祖先
+SHA（允许等于当前）的历史重试状态，并以 CAS 只删除该 pair、保留当前 Branch/identity。随后才可 cleanup。缺失路径
+不能发起 identityless retirement，Branch 永不删除；不得猜测或继承。
+
+创建、检查和安全清理由 [Issue Worktree Skill](../../.agents/skills/issue-worktree/SKILL.md) 完成；操作必须
+幂等，拒绝路径或符号链接越界，有未提交变更（dirty）的 Worktree 默认不得清理，且不使用 `--force` 或
+删除 Branch。Issue Worktree Skill 是 Branch/Binding 创建与 worktree registration reconciliation owner；
+Git Delivery 是 Commit frozen-tree guard 与 Branch `update-ref` compare-and-swap owner。目标 Base 为
+`master` 时，integrated guard 只允许 `work/README.md` 与五类目录 README 进入 exact committed Tree，
+要求 `docs/system/services.yaml` 保留 generic schema 且 `services` 为精确空 mapping，并拒绝 tracked `docs/runbooks/*-deployment.md`；generic
+README/provider docs 允许。业务分支可跟踪其 Work Item 实例，调用方不得另建手工 guard 或 `/work/*` ignore。
+
+本地闭环固定为：
+
+```text
+Requirement
+→ Analysis
+→ Issue
+→ Plan
+→ Branch
+→ Worktree
+→ Code + Tests
+→ Troubleshooting
+→ Self Review
+→ LOCAL_READY
+```
+
+`LOCAL_READY` 必须有 Branch/HEAD/Worktree 关联、分层测试和开发者自审证据；它不以 PR、CI 或
+独立 Review 为前置，也不表示 Git 交付完成。
 
 ## 7. Git Delivery
 
-Git 交付是 `LOCAL_READY` 之后的独立边界，以当前提交、远端、PR/MR、CI、独立 Review 和
-`READY_TO_MERGE` Evidence 形成可审阅结果。Commit/Push、PR/CI/Review 的顺序、范围、失败回路和
-Provider 选择分别由 [`Delivery Safety`](../../.agents/policies/delivery-safety.md)、
-[`Git Delivery Skill`](../../.agents/skills/git-delivery/SKILL.md) 与适用的
-[`Review Workflow`](../../.agents/workflows/review.md) 定义。
+在 `LOCAL_READY` 之后执行固定交付链：
 
-交付 Provider 由 `docs/system/services.yaml` 的实际 Repository 来源和每次 preflight 决定，不由架构或
-根入口固定为某个 Provider。`READY_TO_MERGE` 只是当前 SHA 的交付结果模型，不是 Merge 授权；人工 Merge
-仍由当前任务中的明确人工决定完成。
+```text
+LOCAL_READY
+→ Local Verify
+→ Commit SHA
+→ Independent Review
+→ Push
+→ Draft PR
+→ required CI
+→ Formal Testing
+→ READY_TO_MERGE
+```
+
+[Git Delivery Skill](../../.agents/skills/git-delivery/SKILL.md) 只负责精确 Issue Worktree 的 Commit、
+检查和非 Force Push；[GitHub Delivery Skill](../../.agents/skills/github-delivery/SKILL.md) 通过
+`github-cli` 创建或检查 Draft PR，并读取真实 required CI 与 Review 状态。两类 Provider 与每次动作
+结果分开记录；工具、认证、目标或证据未配置时，能力返回 `NOT_CONFIGURED` 或 `BLOCKED`。Independent Review
+`APPROVED` 后，Coordinator 通过 Git Delivery 把安全 Reviewer、当前精确 SHA、attempt 与非空 Evidence 写成
+canonical JSON Git blob，并以 compare-and-swap 从 zero 创建由完整 Work Item/Issue/attempt/SHA 推导且经
+`git check-ref-format` 验证的 local-only `refs/dsh/review-authorizations/**` authority ref；不接受调用方 ref 或文件路径。
+Push 在任何 Remote 动作前必须验证 exact direct ref、blob 类型、canonical bytes 与全部字段；缺失、不匹配、非 blob
+或旧 unrestricted 调用必须 `BLOCKED`。authority refs 至少保留到 local Push 完成并默认 append-only，不进入 Commit
+Tree；Issue Markdown 只是非权威投影。该消费只执行本地契约校验，不提供密码学保证。
+
+CI 失败必须走 Evidence → Reproduce → Root Cause → Fix → Local Verify → Commit SHA → Independent Review → Push → CI Again。
+`CHANGES_REQUESTED` 必须修复、测试、再次 Commit、Independent Review、Push、CI 和复审。新 SHA 会使旧 CI 与 Review
+Evidence 失效。
+
+`READY_TO_MERGE` 要求本地 Commit SHA、远端 Head SHA 和 PR Head SHA 一致，PR 关联正确，当前
+required CI 全部 `PASS`，独立 Review `APPROVED` 且没有未解决阻塞项，并且独立 Formal Testing 对同一
+精确 SHA 有 `PASS` Evidence。GitHub Delivery 只能报告 Provider、CI 与 Review Evidence；缺少由 Testing
+Workflow 按契约提供并核验的 Formal Testing Evidence 时，不得单独授予 `READY_TO_MERGE`。该状态不等于
+Merge 授权，Agent 不执行 Merge 或自动合并；最终重要 Merge Approval 保留给人工。
 
 ## 8. Environment Promotion 与 Release
 
-人工 Merge 和已验证默认分支 Commit 之后，发布使用一次构建产生的不可变 Artifact，并按 Daily、Staging、
-Production 的环境边界逐级推进；Production 需要本次绑定范围的人工批准，发布后还需完成验证和稳定观察。
-Artifact、环境、回滚和验证的具体准入条件分别由 [`Promotion Workflow`](../../.agents/workflows/promotion.md)、
-[`Release Workflow`](../../.agents/workflows/release.md) 和 [`Environment Gates`](../../.agents/policies/environment-gates.md)
-定义。本架构只保存不可变 Artifact、逐级环境和人工决策的系统边界，不保存某次 Provider、环境或发布状态。
+在人工 Merge 决定和已验证的默认分支 Commit 之后执行固定发布链：
 
-## 9. 能力与 Provider 状态的归属
+```text
+人工 Merge 与已验证默认分支 Commit
+→ Build Once
+→ 不可变 Artifact Digest
+→ Daily Gate
+→ Staging Gate
+→ 本次 Production 人工批准
+→ Production Gate
+→ Health + Smoke + Technical Metrics + Error Rate + Business Result + Stability Window
+→ RELEASED | ROLLED_BACK | FAIL | BLOCKED
+```
 
-本文档不记录任何 Provider、工具、认证、端点或环境的当前状态。按核心原则 10 与结构不变量 4，能力结论只能
-由每次任务的 preflight Evidence 产生，判定规则见
-[Provider Status](../../.agents/policies/provider-status.md)，环境 Gate 条件见
-[Environment Gates](../../.agents/policies/environment-gates.md)。
+Daily、Staging 和 Production 必须使用同一 Artifact Digest；任何重建都开始新的推进链。环境只能逐级
+推进，Production Approval 不能由历史批准、默认配置或 Agent 推断代替。Deploy 成功只是一项动作证据，
+不能代替发布后验证；触发回滚条件时必须停止推进，执行获准回滚并验证恢复，Release 仍不得标为成功。
 
-本地协议就绪不表示任何真实 Build、部署、Production 验证或 Release 成功；未知一律记为 `UNKNOWN`，未配置
-记为 `NOT_CONFIGURED`，不得虚构 `PASS`。
+[Promotion Workflow](../../.agents/workflows/promotion.md)、
+[Release Workflow](../../.agents/workflows/release.md) 和
+[Environment Gates](../../.agents/policies/environment-gates.md) 当前只提供本地可验证的协议契约。
+Provider 适配器只在真实服务和平台信息齐备，并能验证端点、身份、目标、动作与 Evidence 后按具体 Provider
+接入；不提前创建通用、占位或模拟适配器。CLI 存在或部分认证可用都不足以证明能力已配置。
+
+## 9. 当前边界
+
+当前机器未找到 `gh`，认证也无法验证，因此 GitHub Provider 是 `NOT_CONFIGURED`，PR、required CI、Review 和
+`READY_TO_MERGE` 链保持 `BLOCKED`。Disposable 本地 bare Remote 只验收本地 Git Push，
+不能作为 GitHub 成功证据；没有人工 Merge 和已验证默认分支 Commit，也不能进入 Build Once。
+
+本机虽可能存在部分相关 CLI 或认证子能力，但仓库没有真实服务、应用/流水线/环境端点、Artifact Digest、
+日志/指标/链路追踪的可观测范围或数据库只读目标。Artifact、Build、Deployment、Environment Testing、
+Observability 与 Database Read-only Provider 因此均为 `NOT_CONFIGURED`，Daily、Staging、Production Gate
+均为 `BLOCKED`。
+本地协议就绪不表示任何真实 Build、部署、Production 验证或 Release 成功；当前未执行
+Production，也没有虚构 `PASS`。

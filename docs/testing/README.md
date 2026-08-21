@@ -1,6 +1,7 @@
 # Testing
 
-保存项目级测试策略和规范。
+保存项目级测试策略和规范。共享执行顺序、三级测试范围、版本 Evidence 与结果语义见
+[Testing Workflow](../../.agents/workflows/testing.md)。
 
 环境推进的检查类型与证据门禁由
 [Environment Gates](../../.agents/policies/environment-gates.md) 和

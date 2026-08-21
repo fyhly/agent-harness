@@ -23,8 +23,8 @@
    [Incident](incident.md)，使用 [Incident 模板](../templates/incident.md)。
 3. 否则，若已存在行为偏离明确预期，归为 [Bug](bug.md)，使用
    [Bug 模板](../templates/bug.md)。
-4. 否则，若目标是新增或改变用户/业务能力，归为 [Requirement](requirement.md)，使用
-   [Requirement 模板](../templates/requirement.md)。
+4. 否则，若目标是新增或改变用户/业务能力，归为 Requirement，并唯一进入
+   [Requirement Delivery](requirement-delivery.md)，使用 [Requirement 模板](../templates/requirement.md)。
 5. 否则，若目标是在保持约定外部行为的前提下消除结构性成本或长期工程风险，归为
    [Tech Debt](tech-debt.md)，使用 [Tech Debt 模板](../templates/tech-debt.md)。
 6. 否则，若目标是依赖、Runtime、配置、证书或例行工程维护，归为
