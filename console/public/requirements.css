@@ -1,0 +1,125 @@
+/* Requirement workspace enhancements. Kept separate so the whole Console remains removable. */
+.compact-value { font-size: 22px !important; }
+.branch-value { font-size: 16px !important; overflow-wrap: anywhere; }
+.metric-note { margin-top: 5px; color: var(--muted); font-size: 12px; }
+.danger-text { color: var(--danger); font-weight: 700; }
+
+.requirement-list { display: grid; gap: 14px; }
+.requirement-card {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 18px;
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 15px;
+}
+.requirement-card:hover,
+.requirement-card:focus-visible { border-color: #a9c2ff; outline: 3px solid var(--accent-soft); }
+.requirement-card-head,
+.requirement-hero-head,
+.document-heading,
+.milestone-head,
+.issue-card-head,
+.plan-card,
+.row-actions,
+.plan-actions,
+.issue-plan-line { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.requirement-card-title { font-size: 18px; font-weight: 760; letter-spacing: -.015em; }
+.requirement-stage-row { display: flex; gap: 10px; align-items: baseline; }
+.requirement-card-foot { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-size: 12px; }
+
+.delivery-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.delivery-stage { display: flex; align-items: center; gap: 9px; min-width: 0; border-radius: 11px; padding: 10px 11px; background: var(--panel-soft); border: 1px solid var(--border); }
+.delivery-stage div { min-width: 0; }
+.delivery-stage strong, .delivery-stage span { display: block; }
+.delivery-stage strong { font-size: 12px; overflow-wrap: anywhere; }
+.delivery-stage div > span { color: var(--muted); font-size: 10px; margin-top: 2px; }
+.delivery-marker { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; background: #d8dde4; }
+.delivery-stage.done { background: var(--success-soft); border-color: #b7dfc8; }
+.delivery-stage.done .delivery-marker { background: var(--success); }
+.delivery-stage.active { background: var(--accent-soft); border-color: #bfd2ff; }
+.delivery-stage.active .delivery-marker { background: var(--accent); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
+.delivery-stage.blocked { background: var(--warning-soft); border-color: #f1d38a; }
+.delivery-stage.blocked .delivery-marker { background: var(--warning); }
+
+.requirement-hero { display: grid; gap: 18px; }
+.requirement-hero h2 { margin: 4px 0 0; font-size: 22px; }
+.requirement-tabs { position: sticky; top: 0; z-index: 5; background: var(--bg); padding-top: 4px; }
+.requirement-metrics { margin-bottom: 0; }
+
+.artifact-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 18px 0 8px; }
+.artifact-step { min-height: 52px; display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-soft); color: var(--muted); font-size: 12px; font-weight: 650; }
+.artifact-step.done { color: var(--success); background: var(--success-soft); border-color: #b7dfc8; }
+.artifact-dot { width: 9px; height: 9px; border-radius: 50%; background: #c9d0d8; flex: 0 0 auto; }
+.artifact-step.done .artifact-dot { background: var(--success); }
+
+.requirement-overview-split { grid-template-columns: minmax(320px, .48fr) minmax(0, 1fr); }
+.issue-mini-list { display: grid; gap: 8px; margin-top: 12px; }
+.issue-mini { display: flex; justify-content: space-between; gap: 12px; align-items: center; border-top: 1px solid var(--border); padding-top: 9px; }
+.issue-mini:first-child { border-top: 0; padding-top: 0; }
+.issue-mini div { min-width: 0; }
+.issue-mini strong, .issue-mini span { display: block; overflow-wrap: anywhere; }
+.issue-mini span { color: var(--muted); font-size: 11px; margin-top: 2px; }
+.warning-node { border-color: var(--warning); }
+
+.milestone-grid,
+.issue-board { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.milestone-card,
+.issue-card { display: grid; gap: 15px; align-content: start; }
+.milestone-head h2,
+.issue-card-head h2,
+.plan-card h2 { margin: 4px 0 0; font-size: 17px; }
+.progress-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.progress-track { height: 7px; border-radius: 999px; overflow: hidden; background: #e7ebf0; }
+.progress-track span { display: block; height: 100%; border-radius: inherit; background: var(--success); }
+.milestone-stats { display: flex; flex-wrap: wrap; gap: 8px 14px; color: var(--muted); font-size: 11px; }
+.inline-action { justify-self: start; padding-left: 0; }
+
+.key-value-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.key-value-grid > div { background: var(--panel-soft); border: 1px solid var(--border); border-radius: 10px; padding: 10px; min-width: 0; }
+.key-value-grid span,
+.issue-plan-line > span:first-child { display: block; color: var(--muted); font-size: 10px; margin-bottom: 4px; }
+.key-value-grid strong { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.issue-plan-line { justify-content: flex-start; }
+.issue-plan-line > span:first-child { margin: 0; }
+
+.plan-list { display: grid; gap: 12px; }
+.plan-card { min-height: 110px; }
+.plan-card > div:first-child { min-width: 0; }
+.plan-actions { flex-wrap: wrap; justify-content: flex-end; }
+.missing-plan { border-style: dashed; box-shadow: none; }
+.row-actions { flex-wrap: wrap; justify-content: flex-end; }
+
+.requirement-inspector { margin-top: 16px; max-height: 720px; overflow: auto; }
+.requirement-inspector .document-heading { position: sticky; top: -20px; background: var(--panel); padding: 20px 0 12px; z-index: 2; border-bottom: 1px solid var(--border); }
+
+@media (max-width: 1050px) {
+  .delivery-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .artifact-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .milestone-grid, .issue-board { grid-template-columns: 1fr; }
+  .requirement-overview-split { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 680px) {
+  .delivery-strip,
+  .artifact-strip,
+  .key-value-grid { grid-template-columns: 1fr; }
+  .requirement-card-head,
+  .requirement-hero-head,
+  .document-heading,
+  .milestone-head,
+  .issue-card-head,
+  .plan-card { align-items: flex-start; flex-direction: column; }
+  .requirement-tabs { position: static; }
+  .requirement-card { padding: 14px; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .requirement-card,
+  .requirement-inspector .document-heading { background: var(--panel); }
+  .progress-track { background: #28313d; }
+}
