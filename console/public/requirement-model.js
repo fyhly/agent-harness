@@ -1,3 +1,7 @@
+if (typeof document !== 'undefined') {
+  void import('./protocol-v3.js').catch((error) => console.error('Protocol visualization failed to load', error));
+}
+
 const ACTIVE_ISSUE_STATUSES = new Set(['IN_PROGRESS', 'LOCAL_READY', 'READY_TO_MERGE']);
 
 export function flattenIssues(detail) {

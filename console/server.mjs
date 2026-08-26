@@ -15,6 +15,7 @@ import {
   listBusinesses,
   registerProject,
 } from './lib/git.mjs';
+import { readProtocolGraph } from './lib/protocol.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const defaultRoot = resolve(here, '..');
@@ -176,6 +177,10 @@ export function createConsoleServer({ root = defaultRoot, publicDir = defaultPub
 
       if (req.method === 'GET' && pathname === '/api/catalog') {
         return sendJson(res, 200, await listCatalog(root));
+      }
+
+      if (req.method === 'GET' && pathname === '/api/protocol') {
+        return sendJson(res, 200, await readProtocolGraph(root, { listCatalog, readDocument }));
       }
 
       if (req.method === 'GET' && pathname === '/api/document') {
