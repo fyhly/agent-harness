@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Agent Harness Console</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand">
+        <div class="brand-mark">AH</div>
+        <div><strong>Agent Harness</strong><span>Console</span></div>
+      </div>
+
+      <section class="business-card" aria-labelledby="businessTitle">
+        <div class="eyebrow">当前业务</div>
+        <div id="businessTitle" class="business-name">读取中…</div>
+        <div id="branchName" class="branch-name">—</div>
+        <label class="select-label" for="businessSelect">业务分支</label>
+        <select id="businessSelect" disabled>
+          <option>读取中…</option>
+        </select>
+        <button id="openBusinessDialog" class="secondary-button" type="button">+ 创建业务</button>
+      </section>
+
+      <nav class="primary-nav">
+        <button class="nav-item active" type="button" data-nav="overview">概览</button>
+        <button class="nav-item" type="button" data-nav="projects">项目</button>
+        <button class="nav-item" type="button" data-nav="requirements">需求</button>
+        <button class="nav-item" type="button" data-nav="protocol">流程与规范</button>
+        <button class="nav-item" type="button" data-nav="system">系统</button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <span class="status-dot"></span>
+        <span id="consoleStatus">本地 Console</span>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="workspace-header">
+        <div>
+          <div id="sectionEyebrow" class="eyebrow">业务工作台</div>
+          <h1 id="sectionTitle">概览</h1>
+          <p id="sectionSubtitle">读取现有 Harness 的真实状态，不建立第二套 Source of Truth。</p>
+        </div>
+        <div id="headerActions" class="header-actions"></div>
+      </header>
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+      <section id="content" class="content" aria-live="polite">
+        <div class="skeleton-card"></div>
+        <div class="skeleton-card short"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="businessDialog">
+    <form id="businessForm" method="dialog" class="dialog-form">
+      <div class="dialog-head">
+        <div><div class="eyebrow">业务初始化</div><h2>创建业务</h2></div>
+        <button class="icon-button" type="button" data-close-dialog="businessDialog" aria-label="关闭">×</button>
+      </div>
+      <p>创建并切换到 <code>feature/&lt;business-id&gt;</code>。工作区存在未提交变更时会被阻塞。</p>
+      <label>Business ID
+        <input name="businessId" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="stock-quant" autocomplete="off">
+      </label>
+      <div class="dialog-actions">
+        <button class="secondary-button" type="button" data-close-dialog="businessDialog">取消</button>
+        <button class="primary-button" type="submit">创建并切换</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="projectDialog">
+    <form id="projectForm" method="dialog" class="dialog-form">
+      <div class="dialog-head">
+        <div><div class="eyebrow">Repository Onboarding</div><h2>导入项目</h2></div>
+        <button class="icon-button" type="button" data-close-dialog="projectDialog" aria-label="关闭">×</button>
+      </div>
+      <p>登记 Service 并验证/Clone Repository。Deployment Runbook 缺失时将保持 <strong>BLOCKED</strong>。</p>
+      <label>Service ID
+        <input name="serviceId" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="backtest-engine" autocomplete="off">
+      </label>
+      <label>Git Repository
+        <input name="repository" required placeholder="https://github.com/org/repo.git" autocomplete="off">
+      </label>
+      <div class="dialog-actions">
+        <button class="secondary-button" type="button" data-close-dialog="projectDialog">取消</button>
+        <button class="primary-button" type="submit">导入项目</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
